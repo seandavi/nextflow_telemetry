@@ -61,11 +61,16 @@ storage from Durable Objects to **PlanetScale Postgres through Hyperdrive**.
 There is no always-on service and no R2 event log.
 
 1. **Hosting.**
-   - **Database:** PlanetScale Postgres `nf-telemetry`, region `gcp-us-east4`,
-     billed through Cloudflare. It has to be created from the Cloudflare dashboard
-     (Storage & databases → Postgres & MySQL → Create PlanetScale database),
-     because `pscale database create` fails without a card on the PlanetScale org.
-     Start at PS-5, single node.
+   - **Database:** `nf_telemetry` on the shared `cdsci` PlanetScale Postgres
+     cluster (Postgres 18, AWS `us-east`, `PS_40_AWS_ARM`, no replicas), next to
+     `bioc_registry`. One database and one role per app, as on `pg_main`. The
+     role `nf-telemetry` has CONNECT, CREATE and TEMP on its database and nothing
+     on any other. `nf_telemetry_staging` has its own role, which can't connect
+     to production.
+   - **Hyperdrive:** `nf-telemetry-db` and `nf-telemetry-staging-db`, query
+     caching disabled, because claims must read their own writes.
+   - **Database URLs:** GSM `cdsci-nf-telemetry-database-url` and
+     `cdsci-nf-telemetry-staging-database-url`. Provisioned 2026-11-30 (#442).
    - **Worker:** the existing `nf-telemetry` Worker, with a Hyperdrive binding to
      that database. Same hostname, so SLURM scripts that already embed it keep
      working. 0013's drain period and `nf-client`'s `event_url` aren't needed.
@@ -168,9 +173,13 @@ There is no always-on service and no R2 event log.
   creates empty `metadata_source*` tables there. A follow-up migration drops the
   foreign key and settles how catalog migrations stay on `pg_main`.
 - **Task history in Postgres grows by about 0.3 GB gzipped-equivalent a month**
-  at today's rate. PS-5 storage and query latency are measured during M7.
-- **A single PS-5 node has no standby.** That's acceptable at this scale: 4
-  clusters and about 76k jobs. Revisit if availability matters more.
+  at today's rate. Storage and query latency are measured during M7.
+- **The `cdsci` cluster is one node with no replicas, and other apps share it.**
+  That's acceptable at this scale: 4 HPC clusters and about 76k jobs. Load from
+  other apps can affect claims. Revisit if availability matters more.
+- **Database admin needs Cloud Shell or a Worker.** onclappc02 can't reach the
+  cluster. Ad hoc SQL runs through Cloud Shell, migrations through the Actions
+  ops workflow.
 - **Superseded work:** #435 and PR #437 (Cloud Run image and ops jobs), and
   seandavi/monode#143 and #144 (Cloud Run OpenTofu). M5's ingester and
   `event_url` (#375) are not deployed.
