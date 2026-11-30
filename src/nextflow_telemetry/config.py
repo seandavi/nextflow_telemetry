@@ -1,15 +1,26 @@
 import os
 from dataclasses import dataclass
 
+from sqlalchemy.engine import make_url
+
 
 def _as_bool(value: str) -> bool:
     return value.strip().lower() in {"1", "true", "yes", "on"}
 
 def _normalize_sqlalchemy_uri(uri: str) -> str:
     # Ensure async SQLAlchemy uses asyncpg when URI is provided without explicit driver.
-    if uri.startswith("postgresql://"):
-        return uri.replace("postgresql://", "postgresql+asyncpg://", 1)
-    return uri
+    # Also translate the libpq TLS parameters PlanetScale URLs carry (ADR-0014, #442):
+    # asyncpg rejects `sslmode` as a keyword and has no `sslrootcert=system`; with
+    # ssl=verify-full it takes its CA file from PGSSLROOTCERT.
+    url = make_url(uri)
+    if url.drivername == "postgresql":
+        url = url.set(drivername="postgresql+asyncpg")
+    query = dict(url.query)
+    if "sslmode" in query:
+        query["ssl"] = query.pop("sslmode")
+    if query.get("sslrootcert") == "system":
+        del query["sslrootcert"]
+    return url.set(query=query).render_as_string(hide_password=False)
 
 
 @dataclass
