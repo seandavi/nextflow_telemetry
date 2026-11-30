@@ -313,3 +313,5 @@ export const ExportManifest = z.object({
   tables: z.record(z.string(), z.object({ rows: z.number().int(), objects: z.array(z.string()) })),
   events_cursor: z.object({ stream: z.string(), object_key: z.string(), line_offset: z.number().int() }).nullable(),
 });
+
+export const DatabaseHealth = z.object({ database: z.literal("ok"), alembic_revision: z.string() });

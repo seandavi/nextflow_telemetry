@@ -7,6 +7,8 @@ export interface Env {
   RUN: DurableObjectNamespace<RunDO>;
   SINK: DurableObjectNamespace<SinkDO>;
   STORE: R2Bucket;
+  /** PlanetScale Postgres through Hyperdrive (ADR-0014); caching is off on the config. */
+  HYPERDRIVE: Hyperdrive;
 
   CLAIM_TTL_MINUTES: string;
   SUBMIT_BACKSTOP_HOURS: string;
