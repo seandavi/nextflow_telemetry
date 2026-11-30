@@ -71,9 +71,19 @@ the rest of the contract work, generated TS types and validation on every route,
 Teardown and rebuild is the supported cycle on a staging deploy. **Reset is
 disabled in production** (`ALLOW_RESET="false"` in `wrangler.jsonc`;
 `POST /admin/reset` returns 403). To use it, deploy a disposable copy with
-`wrangler deploy --var ALLOW_RESET:true` against a separate name/bucket (for
-example `--name nf-telemetry-staging` plus its own R2 bucket and secrets), never
-the production Worker:
+`npx wrangler deploy --env staging --var ALLOW_RESET:true`, never the production
+Worker. The `staging` environment in `wrangler.jsonc` deploys as `nf-telemetry-staging`
+with its own bindings: R2 bucket `nf-telemetry-staging`, Hyperdrive
+`nf-telemetry-staging-db`, and the `API_TOKEN` secret (`npx wrangler secret put
+API_TOKEN --env staging`, value in GSM `cdsci-nf-telemetry-staging-api-token`).
+`GET /api/health/db` reports the database's Alembic revision through Hyperdrive.
+
+```bash
+# on the staging deploy
+curl https://nf-telemetry-staging.seandavi.workers.dev/api/health/db
+```
+
+The loop against the deploy:
 
 ```bash
 B=https://nf-telemetry.seandavi.workers.dev
