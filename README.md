@@ -370,7 +370,7 @@ shared Traefik reverse proxy on `cancerdatasci.org`, using the shared `pg_main` 
 cluster (one database per app — this app owns `nf_telemetry`). The migration off Cloud Run
 + Cloud SQL completed in May 2026.
 
-> **Proposed ([ADR 0014](docs/adr/0014-control-plane-on-workers-hyperdrive-planetscale.md)):** the
+> **Planned ([ADR 0014](docs/adr/0014-control-plane-on-workers-hyperdrive-planetscale.md)):** the
 > Worker keeps the control plane but stores it in PlanetScale Postgres through Hyperdrive
 > instead of Durable Objects, at cutover (M8). There is no always-on Python service, no R2
 > event log and no ingester. The source catalog, `nf-etl`, `nf-meta` and the dashboard stay

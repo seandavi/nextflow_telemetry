@@ -1,6 +1,6 @@
 # 0014. Run the control plane in the Worker, on Hyperdrive and PlanetScale Postgres
 
-- **Status:** Proposed
+- **Status:** Accepted
 - **Date:** 2026-11-11, revised 2026-11-30
 - **Deciders:** Sean Davis
 
