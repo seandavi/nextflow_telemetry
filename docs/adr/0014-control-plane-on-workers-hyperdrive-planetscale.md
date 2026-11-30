@@ -174,8 +174,9 @@ There is no always-on service and no R2 event log.
 - **Two Alembic chains until M10.** PlanetScale has its own fresh baseline
   (`alembic -n planetscale`, #442), without `metadata_source*` or the cross-database
   FK. `pg_main` keeps the original chain, which keeps the catalog tables.
-- **Task history in Postgres grows by about 0.3 GB gzipped-equivalent a month**
-  at today's rate. Storage and query latency are measured during M7.
+- **Task history in Postgres grows by about 1 GB a month** with `raw` kept (#442
+  data model), less once `raw` is nulled on submitted/started rows. Storage and
+  query latency are measured during M7.
 - **The `cdsci` cluster is one node with no replicas, and other apps share it.**
   That's acceptable at this scale: 4 HPC clusters and about 76k jobs. Load from
   other apps can affect claims. Revisit if availability matters more.

@@ -419,6 +419,10 @@ Action versions:
   `toast_tuple_target = 256`, about 1 GB/month estimated. It can be shrunk later by
   nulling `raw` on submitted/started rows. Revised 2026-11-30 by the #442 data model."
   Drop the sentence about raw JSONB being several times larger.
+- **ADR-0014 Consequences, "Task history in Postgres grows by about 0.3 GB…":** replace
+  it with "Task history in Postgres grows by about 1 GB a month with `raw` kept (#442
+  data model), less once `raw` is nulled on submitted/started rows. Storage and query
+  latency are measured during M7."
 - **ADR-0014 Consequences, "Two databases, one Alembic history":** replace it with "Two
   Alembic chains until M10. PlanetScale has its own fresh baseline
   (`alembic -n planetscale`, #442), without `metadata_source*` or the cross-database FK.
