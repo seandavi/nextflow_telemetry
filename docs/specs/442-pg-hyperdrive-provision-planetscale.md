@@ -163,7 +163,9 @@ the baseline.
 
 `upgrade()` creates the tables in FK-parent order, then the indexes. Kept tables are
 copied from the named `pg_main` revisions, with their constraint and index names
-unchanged:
+unchanged except for auto-named foreign keys, which are `<table>_<col>_fkey` here and
+`<table>_<col>_fkey1` on `pg_main` (`fa0b1c2d` renames the v1 tables without renaming
+their constraints):
 
 | Table | Copied from | Change |
 |---|---|---|
@@ -453,7 +455,8 @@ Alembic in a subprocess with `-n planetscale`.
   - foreign keys (name, referred table and columns, `ondelete`).
 
   The only allowed differences are `runs.started_payload` and `runs.completed_payload`
-  (both JSONB, nullable) and the missing `fk_submissions_source_snapshot`. This test
+  (both JSONB, nullable), the missing `fk_submissions_source_snapshot`, and the
+  `_fkey` versus `_fkey1` suffix on auto-named foreign keys. This test
   also catches later drift between the chains before M10.
 - `test_task_events_storage`:
   - `pg_attribute.attcompression` for `raw` is `'l'`;
@@ -587,7 +590,8 @@ Checked while writing this spec, in throwaway files that were deleted afterwards
 - **Chain drift until M10.** A migration to a kept table on one chain has to be mirrored
   on the other, or recorded as an allowed difference in
   `test_kept_tables_match_pg_main_chain`. The test makes that a CI failure, not a silent
-  difference.
+  difference. A mirrored migration that names one of the auto-named foreign keys has to
+  use the suffix of the chain it runs on.
 - **One role for the Worker and migrations.** The Worker's Hyperdrive role can run DDL.
   Split it into a DML-only Worker role (`pg_read_all_data`/`pg_write_all_data`, as
   Cloudflare's PlanetScale guide suggests) if least privilege matters before cutover.
