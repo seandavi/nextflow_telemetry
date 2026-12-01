@@ -21,6 +21,7 @@ import { gzip } from "./util";
 import { describeRoute, openAPIRouteHandler, resolver } from "hono-openapi";
 import { Scalar } from "@scalar/hono-api-reference";
 import { z } from "zod";
+import { Client } from "pg";
 import * as S from "./schemas";
 
 export { ControlDO, RunDO, SinkDO };
@@ -659,6 +660,27 @@ api.get(
 api.get("/docs", Scalar({ url: "/openapi.json", pageTitle: "nf_telemetry v2 API" }));
 
 api.get("/health", describeRoute({ summary: "Liveness probe", tags: ["health"], responses: { "200": { description: "OK" } } }), (c) => c.json({ message: "App Started", status: "Healthy", database: "Connected" }));
+
+api.get("/health/db", describeRoute({
+  summary: "Database reachability through Hyperdrive",
+  tags: ["health"],
+  responses: {
+    "200": { description: "Connected; the database's Alembic revision", content: { "application/json": { schema: resolver(S.DatabaseHealth) } } },
+    "503": { description: "Unreachable or not migrated" },
+  },
+}), async (c) => {
+  const client = new Client({ connectionString: c.env.HYPERDRIVE.connectionString });
+  try {
+    await client.connect();
+    const { rows } = await client.query("SELECT version_num FROM alembic_version");
+    return c.json({ database: "ok", alembic_revision: String(rows[0]?.version_num ?? "") });
+  } catch (err) {
+    console.error("health/db", err);
+    return c.json({ database: "error" }, 503); // no driver detail on a public route
+  } finally {
+    c.executionCtx.waitUntil(client.end().catch(() => {}));
+  }
+});
 
 // ====================================================================
 // app assembly

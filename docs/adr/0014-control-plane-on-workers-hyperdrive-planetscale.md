@@ -95,9 +95,11 @@ There is no always-on service and no R2 event log.
    - The ingester and the history warm-up go away.
 5. **History moves into Postgres.** This reverses 0013 decision 5.
    - Task events go to a **typed** table: run, task hash, process, status,
-     attempt, timings, resources, exit code. Raw payloads are not kept. The R2
-     log is 1.0 GB gzipped after about 3.5 months, and raw JSONB would be several
-     times that.
+     attempt, timings, resources, exit code.
+   - Each row also keeps the full event as `raw jsonb`, lz4-compressed with
+     `toast_tuple_target = 256`, about 1 GB/month estimated. It can be shrunk later
+     by nulling `raw` on submitted/started rows. Revised 2026-11-30 by the #442 data
+     model.
    - Partition the table by month if retention or vacuum need it. Measure first.
    - The historical `/metrics/processes/*` and `/cohorts/{id}/failures` routes
      become SQL in the Worker. They replace the DuckDB-over-R2 queries (#175).
@@ -169,11 +171,12 @@ There is no always-on service and no R2 event log.
   (Alembic), `v2_import`, `nf-etl`, `nf-meta` and `nf-client` stay in Python.
   The SQL the transitions run is defined twice until then. The contract suite
   keeps the two in step.
-- **Two databases, one Alembic history.** Applied to PlanetScale, the chain
-  creates empty `metadata_source*` tables there. A follow-up migration drops the
-  foreign key and settles how catalog migrations stay on `pg_main`.
-- **Task history in Postgres grows by about 0.3 GB gzipped-equivalent a month**
-  at today's rate. Storage and query latency are measured during M7.
+- **Two Alembic chains until M10.** PlanetScale has its own fresh baseline
+  (`alembic -n planetscale`, #442), without `metadata_source*` or the cross-database
+  FK. `pg_main` keeps the original chain, which keeps the catalog tables.
+- **Task history in Postgres grows by about 1 GB a month** with `raw` kept (#442
+  data model), less once `raw` is nulled on submitted/started rows. Storage and
+  query latency are measured during M7.
 - **The `cdsci` cluster is one node with no replicas, and other apps share it.**
   That's acceptable at this scale: 4 HPC clusters and about 76k jobs. Load from
   other apps can affect claims. Revisit if availability matters more.

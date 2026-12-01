@@ -374,7 +374,9 @@ cluster (one database per app — this app owns `nf_telemetry`). The migration o
 > Worker keeps the control plane but stores it in PlanetScale Postgres through Hyperdrive
 > instead of Durable Objects, at cutover (M8). There is no always-on Python service, no R2
 > event log and no ingester. The source catalog, `nf-etl`, `nf-meta` and the dashboard stay
-> on onclappc02. Until then this section describes production.
+> on onclappc02. Until then this section describes production. Its schema is the
+> `planetscale` Alembic chain, applied by the `ops` Actions workflow
+> (`gh workflow run ops.yml -f target=staging`).
 
 | Component | Service |
 |-----------|---------|
