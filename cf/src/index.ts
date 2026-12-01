@@ -14,7 +14,7 @@
 import { Hono, type Context } from "hono";
 import { cors } from "hono/cors";
 import { ControlDO } from "./control-do";
-import { ControlStore, ReadsetConflict, deadlinePolicy } from "./control-store";
+import { ARCHIVE_CRON, ControlStore, ReadsetConflict, SWEEP_CRON, deadlinePolicy } from "./control-store";
 import { connect } from "./db";
 import { RunDO } from "./run-do";
 import { SinkDO } from "./sink-do";
@@ -664,10 +664,6 @@ app.use("*", async (c, next) => {
 
 app.route("/api", api);
 app.route("/", api);
-
-/** wrangler.jsonc `triggers.crons`: the deadline sweep and the daily retired-job archive (ADR-0014 §4). */
-export const SWEEP_CRON = "* * * * *";
-export const ARCHIVE_CRON = "0 6 * * *";
 
 export default {
   fetch: app.fetch,

@@ -5,8 +5,8 @@
 import { createExecutionContext, createScheduledController, env, SELF, waitOnExecutionContext } from "cloudflare:test";
 import { afterEach, beforeAll, beforeEach, describe, expect, it } from "vitest";
 import type { Client } from "pg";
-import worker, { ARCHIVE_CRON } from "../src/index";
-import { ControlStore, deadlinePolicy } from "../src/control-store";
+import worker from "../src/index";
+import { ARCHIVE_CRON, ControlStore, deadlinePolicy } from "../src/control-store";
 import { connect } from "../src/db";
 import { patch, post, resetDb, sql, TOKEN, weblog } from "./support";
 

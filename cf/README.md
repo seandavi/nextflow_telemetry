@@ -38,7 +38,7 @@ cd cf && npm ci
 npm test          # vitest on miniflare + that Postgres — the full job lifecycle
 npm run typecheck
 just v2-local     # worker-db + the Worker on :8787 (from the repo root)
-just contract http://127.0.0.1:8787 contract-token ""   # contract suite, timer tier skipped until #444
+just contract   # contract suite against just v2-local, timers included
 ```
 
 `CF_TEST_DATABASE_URL` overrides the test database. `wrangler dev` reads
@@ -138,9 +138,10 @@ Verified 2026-09-21 against the deployed worker (then on Durable Objects): 94-sa
 happy path, `fail-mark` and `fail-fetch` (requeue once, then dead-letter at
 `max_retries=1`), `stochastic` (Nextflow task retries leave `retry_count` at 1), claim
 expiry at exactly `CLAIM_TTL_MINUTES`, liveness closure at exactly last heartbeat +
-`LIVENESS_MINUTES` with reason `presumed dead`. Deadline expiry is a Cron Trigger sweep
-from #444; until then the transitions only set and clear the `claim_expires_at`,
-`submit_deadline` and `liveness_deadline` columns. Two things the recipe does not automate:
+`LIVENESS_MINUTES` with reason `presumed dead`. Deadline expiry is the `* * * * *` Cron Trigger sweep: it
+takes due rows with `SKIP LOCKED`, and if more than `LIVENESS_MINUTES` passed since the last
+sweep (`deadline_sweep.last_swept_at`), it first pushes every open deadline out by the gap.
+So a deadline fires up to a minute late. Two things the recipe does not automate:
 
 - **Timers.** Claim expiry: claim with `curl POST /api/dispatch/batch`, never
   confirm, wait 5 min. Liveness: `nf-client run-wrapper --run-name R
@@ -216,8 +217,8 @@ no-op on an already-closed run.
 | `/admin/{reconcile-jobs,reset-running,close-run,requeue-dead-letter,job-priority,dispatchability,stats}` | full |
 | `/metrics/processes/running` | full (reads `task_events` of the runs with `status = 'running'`) |
 | `/admin/export` | full, reads the frozen `ControlDO`/`SinkDO` (the M8 `v2_import` source) |
-| `/admin/archive-retired` | **removed** until #444 brings it back on Postgres |
-| `/dispatch/requeue-expired`, `/admin/expire-stale-runs`, `/admin/heartbeat-watchdog` | **deprecated no-ops** — expiry is the Cron Trigger sweep (#444). v1-shaped success bodies + `Deprecation: true`. |
+| `/admin/archive-retired` | full: archives retired versions' jobs to `archive/jobs/<pk>/` (also the `0 6 * * *` Cron Trigger) |
+| `/dispatch/requeue-expired`, `/admin/expire-stale-runs`, `/admin/heartbeat-watchdog` | **deprecated no-ops** — expiry is the `* * * * *` Cron Trigger. v1-shaped success bodies + `Deprecation: true`. |
 | `/metrics/processes/{summary,retries,resources-by-attempt,failures,failure-signatures,tasks,timeline}`, `/cohorts/{id}/failures` | **proxied** to the catalog service when `CATALOG_URL` is set, else **501** — historical tier, see below |
 | `/submissions*`, `/curated*`, `/auth/*` | **not built** — see below (`/submissions` is #445) |
 

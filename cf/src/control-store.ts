@@ -23,6 +23,12 @@ const RUN_TERMINAL = ["completed", "failed", "expired"];
 /** Job states that are "in flight under a run" and therefore sweepable. */
 const JOB_INFLIGHT = ["claimed", "submitted", "running"];
 const SWEEP_REASON_DEFAULT = "run completed without MARK_COMPLETE";
+/**
+ * wrangler.jsonc `triggers.crons`: the deadline sweep and the daily retired-job archive (ADR-0014 §4).
+ * They live here, not in index.ts: workerd rejects a non-handler export from the main module.
+ */
+export const SWEEP_CRON = "* * * * *";
+export const ARCHIVE_CRON = "0 6 * * *";
 const CLAIM_EXPIRED_REASON = "claim expired without submitted confirmation";
 const BACKSTOP_REASON = "no wrapper activity within submit backstop";
 const LIVENESS_REASON = "presumed dead: heartbeats stopped";
