@@ -98,11 +98,59 @@ const RUNNING_PROCESSES_SQL = `
 
 /** Tables /admin/reset empties, with the row counts it reports. */
 const RESET_TABLES = ["task_events", "dead_letter", "jobs", "runs", "collection_samples", "collections",
-  "readset_runs", "samples", "workflows", "daemons", "deadline_sweep"];
+  "readset_runs", "samples", "workflows", "daemons", "deadline_sweep", "submissions"];
 
 const round2 = (n: number) => Math.round(n * 100) / 100;
 const pct = (part: number, whole: number) => (whole ? round2((100 * part) / whole) : 0);
 const asObject = (v: unknown): Row => (v !== null && typeof v === "object" && !Array.isArray(v) ? (v as Row) : {});
+
+const BULK_CHUNK_ROWS = 5_000;
+const READSET_CONFLICTS_MAX = 20;
+
+/** One sample registration: the POST /samples body, a bulk NDJSON row, or an ENA sample. */
+export interface SampleRow {
+  sample_id: string;
+  ncbi_accession: string;
+  biosample_id?: string | null;
+  metadata?: Record<string, unknown> | null;
+  collection?: string | null;
+}
+
+/** `collections.source` for a new collection id (one rule for every registration path). */
+export function collectionSource(collectionId: string): "bioproject" | "sra_study" | "manual" {
+  return collectionId.startsWith("PRJ") ? "bioproject" : /^[DES]RP\d+$/.test(collectionId) ? "sra_study" : "manual";
+}
+
+export interface BulkRegistered {
+  received: number;
+  samples_inserted: number;
+  samples_updated: number;
+  collections_created: number;
+  memberships_added: number;
+  readset_runs_added: number;
+}
+export interface SubmissionCounts {
+  samples_found: number;
+  samples_added: number;
+  samples_existing: number;
+}
+export interface DeadLetterFilter {
+  workflow_pk?: number | null;
+  collection?: string | null;
+  job_ids?: number[] | null;
+}
+
+interface PreparedRows {
+  received: number;
+  samples: Array<{ sample_id: string; readset_id: string | null; ncbi_accession: string; biosample_id: string | null; metadata: Record<string, unknown> }>;
+  collections: string[];
+  memberships: Array<{ collection_id: string; sample_id: string }>;
+  readsetRuns: Array<{ run: string; readset_id: string }>;
+}
+
+function* chunks<T>(items: T[]): Generator<T[]> {
+  for (let i = 0; i < items.length; i += BULK_CHUNK_ROWS) yield items.slice(i, i + BULK_CHUNK_ROWS);
+}
 
 export interface DeadlinePolicy {
   claimTtlSeconds: number;
@@ -190,13 +238,7 @@ export class ControlStore {
   // Samples (Python registry.py)
   // ==================================================================
 
-  async registerSample(req: {
-    sample_id: string;
-    ncbi_accession: string;
-    biosample_id?: string | null;
-    metadata?: Record<string, unknown> | null;
-    collection?: string | null;
-  }): Promise<Row> {
+  async registerSample(req: SampleRow): Promise<Row> {
     const acc = normalizeRuns(req.ncbi_accession);
     const rs = await readsetIdForRuns(acc);
     await tx(this.db, async () => {
@@ -218,11 +260,7 @@ export class ControlStore {
       );
       if (req.collection) {
         // One membership write seam (ADR-0005): collection rows are the truth, never a metadata key.
-        const source = req.collection.startsWith("PRJ")
-          ? "bioproject"
-          : /^[DES]RP\d+$/.test(req.collection)
-            ? "sra_study"
-            : "manual";
+        const source = collectionSource(req.collection);
         await this.db.query(
           `insert into collections (collection_id, source) values ($1, $2)
            on conflict (collection_id) do update set updated_at = now()`,
@@ -242,6 +280,163 @@ export class ControlStore {
       }
     });
     return (await this.getSample(req.sample_id))!;
+  }
+
+  // ---- bulk and submission registration (#445): one core, run inside the caller's transaction ----
+
+  /** Python's staging step: last row per sample_id wins; readset ids and readset_runs from the kept rows. */
+  private static async prepare(rows: SampleRow[]): Promise<PreparedRows> {
+    const last = new Map<string, SampleRow>();
+    for (const r of rows) last.set(r.sample_id, r);
+    const samples: PreparedRows["samples"] = [];
+    const readsetRuns = new Map<string, { run: string; readset_id: string }>();
+    for (const r of last.values()) {
+      const acc = normalizeRuns(r.ncbi_accession);
+      const readset_id = await readsetIdForRuns(acc);
+      samples.push({ sample_id: r.sample_id, readset_id, ncbi_accession: acc, biosample_id: r.biosample_id ?? null, metadata: r.metadata ?? {} });
+      if (readset_id) for (const run of acc.split(";")) readsetRuns.set(`${run}\0${readset_id}`, { run, readset_id });
+    }
+    const memberships = new Map<string, { collection_id: string; sample_id: string }>();
+    for (const r of rows) if (r.collection) memberships.set(`${r.collection}\0${r.sample_id}`, { collection_id: r.collection, sample_id: r.sample_id });
+    return {
+      received: rows.length,
+      samples,
+      collections: [...new Set([...memberships.values()].map((m) => m.collection_id))],
+      memberships: [...memberships.values()],
+      readsetRuns: [...readsetRuns.values()],
+    };
+  }
+
+  /** Runs that two readsets in the batch claim, or that the database already assigns to another readset. */
+  private async readsetConflicts(p: PreparedRows): Promise<string[]> {
+    const conflicts = new Set<string>();
+    const seen = new Map<string, Set<string>>();
+    for (const { run, readset_id } of p.readsetRuns) {
+      const ids = seen.get(run) ?? new Set<string>();
+      ids.add(readset_id);
+      seen.set(run, ids);
+      if (ids.size > 1) conflicts.add(run);
+    }
+    for (const chunk of chunks(p.readsetRuns)) {
+      const clash = await this.rows(
+        `select x.run_accession from readset_runs x
+           join jsonb_to_recordset($1::jsonb) as s(run text, readset_id text) on x.run_accession = s.run
+          where x.readset_id <> s.readset_id`,
+        [pgJson(chunk)],
+      );
+      for (const r of clash) conflicts.add(r.run_accession);
+    }
+    return [...conflicts].sort().slice(0, READSET_CONFLICTS_MAX);
+  }
+
+  private async upsertPrepared(p: PreparedRows, keepExisting: boolean): Promise<BulkRegistered> {
+    let inserted = 0;
+    let updated = 0;
+    for (const chunk of chunks(p.samples)) {
+      const head = `insert into samples (sample_id, readset_id, ncbi_accession, biosample_id, metadata)
+        select x.sample_id, x.readset_id, x.ncbi_accession, x.biosample_id, coalesce(x.metadata, '{}'::jsonb)
+          from jsonb_to_recordset($1::jsonb)
+            as x(sample_id text, readset_id text, ncbi_accession text, biosample_id text, metadata jsonb)`;
+      if (keepExisting) {
+        inserted += (await this.rows(`${head} on conflict (sample_id) do nothing returning sample_id`, [pgJson(chunk)])).length;
+      } else {
+        const res = await this.rows(
+          `${head} on conflict (sample_id) do update set
+             readset_id = excluded.readset_id, ncbi_accession = excluded.ncbi_accession,
+             biosample_id = excluded.biosample_id, metadata = excluded.metadata, updated_at = now()
+           returning (xmax = 0) as inserted`,
+          [pgJson(chunk)],
+        );
+        const n = res.filter((r) => r.inserted).length;
+        inserted += n;
+        updated += res.length - n;
+      }
+    }
+    let collections_created = 0;
+    if (p.collections.length) {
+      const res = await this.rows(
+        `insert into collections (collection_id, source)
+         select x.collection_id, x.source from jsonb_to_recordset($1::jsonb) as x(collection_id text, source text)
+         on conflict (collection_id) do update set updated_at = now()
+         returning (xmax = 0) as inserted`,
+        [pgJson(p.collections.map((collection_id) => ({ collection_id, source: collectionSource(collection_id) })))],
+      );
+      collections_created = res.filter((r) => r.inserted).length;
+    }
+    let memberships_added = 0;
+    for (const chunk of chunks(p.memberships)) {
+      memberships_added += await this.count(
+        `insert into collection_samples (collection_id, sample_id)
+         select x.collection_id, x.sample_id from jsonb_to_recordset($1::jsonb) as x(collection_id text, sample_id text)
+         on conflict do nothing`,
+        [pgJson(chunk)],
+      );
+    }
+    let readset_runs_added = 0;
+    for (const chunk of chunks(p.readsetRuns)) {
+      readset_runs_added += await this.count(
+        `insert into readset_runs (run_accession, readset_id)
+         select x.run, x.readset_id from jsonb_to_recordset($1::jsonb) as x(run text, readset_id text)
+         on conflict do nothing`,
+        [pgJson(chunk)],
+      );
+    }
+    return { received: p.received, samples_inserted: inserted, samples_updated: updated, collections_created, memberships_added, readset_runs_added };
+  }
+
+  /** POST /samples/bulk: all rows in one transaction, or none (a readset conflict throws ReadsetConflict). */
+  async registerSamples(rows: SampleRow[]): Promise<BulkRegistered> {
+    const p = await ControlStore.prepare(rows);
+    return tx(this.db, async () => {
+      const conflicts = await this.readsetConflicts(p);
+      if (conflicts.length) throw new ReadsetConflict(conflicts);
+      return this.upsertPrepared(p, false);
+    });
+  }
+
+  /** Dry-run counts for a submission: read only, and the readset conflicts a real run would hit. */
+  async previewSubmission(rows: SampleRow[]): Promise<SubmissionCounts & { conflicts: string[] }> {
+    const p = await ControlStore.prepare(rows);
+    const existing = (await this.first(`select count(*) as n from samples where sample_id = any($1::text[])`, [
+      p.samples.map((s) => s.sample_id),
+    ]))!.n as number;
+    const found = p.samples.length;
+    return { samples_found: found, samples_added: found - existing, samples_existing: existing, conflicts: await this.readsetConflicts(p) };
+  }
+
+  /** A real submission: the samples, collection, memberships, readset runs and the `succeeded` row, in one transaction. Existing samples keep their rows. */
+  async createSubmission(
+    sub: { submission_id: string; accession: string; collection_id: string; source: string; submitted_by: string },
+    rows: SampleRow[],
+  ): Promise<SubmissionCounts> {
+    const p = await ControlStore.prepare(rows);
+    return tx(this.db, async () => {
+      const conflicts = await this.readsetConflicts(p);
+      if (conflicts.length) throw new ReadsetConflict(conflicts);
+      const r = await this.upsertPrepared(p, true);
+      const found = p.samples.length;
+      await this.db.query(
+        `insert into submissions (submission_id, method, accession, collection_id, source, type, submitted_by, status,
+                                  samples_found, samples_added, samples_existing, error, metadata_, created_at)
+         values ($1, 'ena_accession', $2, $3, $4, 'project', $5, 'succeeded', $6, $7, $8, null, null, now())`,
+        [sub.submission_id, sub.accession, sub.collection_id, sub.source, sub.submitted_by, found, r.samples_inserted, found - r.samples_inserted],
+      );
+      return { samples_found: found, samples_added: r.samples_inserted, samples_existing: found - r.samples_inserted };
+    });
+  }
+
+  /** Python `_record_failure`: a failed attempt is still on record. Runs outside any transaction. */
+  async recordFailedSubmission(sub: { submission_id: string; accession: string; collection_id: string; submitted_by: string; error: string }): Promise<void> {
+    await this.db.query(
+      `insert into submissions (submission_id, method, accession, collection_id, source, type, submitted_by, status,
+                                samples_found, samples_added, samples_existing, error, metadata_, created_at)
+       values ($1, 'ena_accession', $2, $3, null, null, $4, 'failed', null, null, null, $5, null, now())`,
+      [sub.submission_id, sub.accession, sub.collection_id, sub.submitted_by, sub.error],
+    );
+  }
+
+  async getSubmission(id: string): Promise<Row | null> {
+    return this.first(`select * from submissions where submission_id = $1`, [id]);
   }
 
   /** By either id: the md5 `sample_id` or the readset id (ADR-0007). */
@@ -617,10 +812,36 @@ export class ControlStore {
     return tx(this.db, () => this.close(runName, terminal, reason));
   }
 
-  /** Resolve the unresolved dead letters and return their still-failed jobs to pending. */
-  async requeueDeadLetter(): Promise<number> {
+  /** Dead letters, newest first, with the job, readset and collections they belong to (Python `list_dead_letter`). */
+  async listDeadLetter(f: { workflow_pk: number | null; collection: string | null; resolved: boolean | null; limit: number; offset: number }): Promise<{ items: Row[]; total: number }> {
+    const from = `from dead_letter d join jobs j on j.id = d.job_id left join samples s on s.sample_id = d.sample_id
+      where ($1::int is null or j.workflow_pk = $1)
+        and ($2::text is null or exists (select 1 from collection_samples cs where cs.sample_id = d.sample_id and cs.collection_id = $2))
+        and ($3::boolean is null or (d.resolved_at is not null) = $3)`;
+    const filters = [f.workflow_pk, f.collection, f.resolved];
+    const total = (await this.first(`select count(*) as n ${from}`, filters))!.n as number;
+    const items = await this.rows(
+      `select d.id, d.job_id, j.workflow_pk, d.workflow_id, d.workflow_version, d.sample_id, s.readset_id,
+              ${COLLECTIONS_OF("d.sample_id")} as collections, d.run_name, d.reason, d.created_at, d.resolved_at,
+              j.status as job_status, j.retry_count
+         ${from} order by d.created_at desc, d.id desc limit $4 offset $5`,
+      [...filters, f.limit, f.offset],
+    );
+    return { items, total };
+  }
+
+  /** Resolve the matching unresolved dead letters and return their still-failed jobs to pending. No filters: all of them. */
+  async requeueDeadLetter(f: DeadLetterFilter = {}): Promise<number> {
     return tx(this.db, async () => {
-      const matched = await this.rows(`select id, job_id from dead_letter where resolved_at is null for update`);
+      const matched = await this.rows(
+        `select d.id, d.job_id from dead_letter d join jobs j on j.id = d.job_id
+          where d.resolved_at is null
+            and ($1::int is null or j.workflow_pk = $1)
+            and ($2::text is null or exists (select 1 from collection_samples cs where cs.sample_id = d.sample_id and cs.collection_id = $2))
+            and ($3::int[] is null or d.job_id = any($3::int[]))
+            for update of d`,
+        [f.workflow_pk ?? null, f.collection ?? null, f.job_ids ?? null],
+      );
       if (!matched.length) return 0;
       await this.db.query(
         `update jobs set status = 'pending', retry_count = 0, run_name = null, failed_at = null, failure_reason = null

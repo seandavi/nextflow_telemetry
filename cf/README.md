@@ -213,14 +213,15 @@ no-op on an already-closed run.
 |---|---|
 | `/dispatch/batch`, `/dispatch/submitted` | full |
 | `/telemetry`, `/api/runs/{run}/event`, `/runs`, `/runs/{run}` | full |
-| `/samples*`, `/workflows*`, `/daemons*`, `/task-logs*`, `/cohorts`, `/cohorts/leaderboard`, `/cohorts/{id}/summary` | full |
-| `/admin/{reconcile-jobs,reset-running,close-run,requeue-dead-letter,job-priority,dispatchability,stats}` | full |
+| `/samples*` (including `POST /samples/bulk`: NDJSON, ≤ 16 MiB and 100,000 rows, one transaction), `/workflows*`, `/daemons*`, `/task-logs*`, `/cohorts`, `/cohorts/leaderboard`, `/cohorts/{id}/summary` | full |
+| `/submissions`, `/submissions/{id}` | full (ENA lookup in the Worker, one transaction, no write-through; #445) |
+| `/admin/{reconcile-jobs,reset-running,close-run,dead-letter,requeue-dead-letter,job-priority,dispatchability,stats}` | full; `dead-letter` is a GET with `workflow_pk`, `collection` and `resolved` filters, and `requeue-dead-letter` takes optional `workflow_pk`, `collection` and `job_ids` (no body requeues everything) |
 | `/metrics/processes/running` | full (reads `task_events` of the runs with `status = 'running'`) |
 | `/admin/export` | full, reads the frozen `ControlDO`/`SinkDO` (the M8 `v2_import` source) |
 | `/admin/archive-retired` | full: archives retired versions' jobs to `archive/jobs/<pk>/` (also the `0 6 * * *` Cron Trigger) |
 | `/dispatch/requeue-expired`, `/admin/expire-stale-runs`, `/admin/heartbeat-watchdog` | **deprecated no-ops** — expiry is the `* * * * *` Cron Trigger. v1-shaped success bodies + `Deprecation: true`. |
 | `/metrics/processes/{summary,retries,resources-by-attempt,failures,failure-signatures,tasks,timeline}`, `/cohorts/{id}/failures` | **proxied** to the catalog service when `CATALOG_URL` is set, else **501** — historical tier, see below |
-| `/submissions*`, `/curated*`, `/auth/*` | **not built** — see below (`/submissions` is #445) |
+| `/curated*`, `/auth/*` | **not built** — see below |
 
 Writes answer 503 while `API_TOKEN` is unset (`/telemetry`, `/runs/{run}/event`, `/task-logs`
 and GETs stay open). Event routes keep the raw run-level `started`/`completed` events in
@@ -238,9 +239,9 @@ string, to the `CATALOG_URL` var (the catalog's API base, e.g.
 catalog is unreachable or answers 404 or 5xx, the routes return 501 rather than
 an empty result, so a broken dashboard panel is unambiguous.
 
-`nf-client` commands that hit the unbuilt routes (`add-study`, anything under
-`submissions`, the curated endpoints, Google OAuth) still need v1. Everything the
-dispatch daemon and run wrapper touch is here.
+The curated endpoints and Google OAuth still need v1. `submit-study`, `submission`,
+`add-samples` (bulk) and `requeue-dlq` are served here, as is everything the dispatch
+daemon and run wrapper touch.
 
 ## Semantics preserved from v1
 

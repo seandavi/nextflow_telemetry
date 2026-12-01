@@ -15,6 +15,10 @@ import { Hono, type Context } from "hono";
 import { cors } from "hono/cors";
 import { ControlDO } from "./control-do";
 import { ARCHIVE_CRON, ControlStore, ReadsetConflict, SWEEP_CRON, deadlinePolicy } from "./control-store";
+import {
+  AccessionError, BULK_MAX_BYTES, BulkParseError, BulkTooLarge, EnaError,
+  classifySource, dropNonMetagenomic, estimate, fetchEnaRuns, groupSamples, libraryComposition, parseBulkNdjson,
+} from "./registration-input";
 import { connect } from "./db";
 import { RunDO } from "./run-do";
 import { SinkDO } from "./sink-do";
@@ -207,6 +211,40 @@ api.post("/samples", describeRoute({ summary: "Register (upsert) a sample, optio
   }
   try {
     return c.json(await (await store(c)).registerSample(body), 201);
+  } catch (err) {
+    if (err instanceof ReadsetConflict) {
+      return c.json({ detail: `runs already belong to another readset: ${err.runs.join(", ")}` }, 409);
+    }
+    throw err;
+  }
+});
+
+api.post("/samples/bulk", describeRoute({ summary: "Register many samples from an NDJSON body in one transaction (?collection= is the default collection)", tags: ["samples"], requestBody: { content: { "application/x-ndjson": { schema: { type: "string" } } } }, responses: { "200": { description: "OK", content: { "application/json": { schema: resolver(S.BulkRegistered) } } }, "409": { description: "A run already belongs to another readset" }, "413": { description: "Body over 16 MiB or 100,000 rows" }, "415": { description: "Not application/x-ndjson" }, "422": { description: "A bad line" } } }), async (c) => {
+  const mediaType = (c.req.header("content-type") ?? "").split(";")[0].trim().toLowerCase();
+  if (mediaType !== "application/x-ndjson") return c.json({ detail: "Content-Type must be application/x-ndjson" }, 415);
+  const tooLarge = () => c.json({ detail: "body exceeds the 16 MiB limit" }, 413);
+  if (num(c.req.header("content-length"), 0) > BULK_MAX_BYTES) return tooLarge();
+  const buf = await c.req.arrayBuffer();
+  if (buf.byteLength > BULK_MAX_BYTES) return tooLarge();
+  let text: string;
+  try {
+    text = new TextDecoder("utf-8", { fatal: true, ignoreBOM: false }).decode(buf);
+  } catch {
+    return c.json({ detail: "body is not UTF-8" }, 422);
+  }
+  let rows;
+  try {
+    rows = parseBulkNdjson(text, c.req.query("collection") || null);
+  } catch (err) {
+    if (err instanceof BulkTooLarge) return c.json({ detail: err.message }, 413);
+    if (err instanceof BulkParseError) return c.json({ detail: err.message }, 422);
+    throw err;
+  }
+  if (!rows.length) {
+    return c.json({ received: 0, samples_inserted: 0, samples_updated: 0, collections_created: 0, memberships_added: 0, readset_runs_added: 0 });
+  }
+  try {
+    return c.json(await (await store(c)).registerSamples(rows));
   } catch (err) {
     if (err instanceof ReadsetConflict) {
       return c.json({ detail: `runs already belong to another readset: ${err.runs.join(", ")}` }, 409);
@@ -426,6 +464,56 @@ for (const p of ["summary", "retries", "resources-by-attempt", "failures", "fail
 }
 
 // ====================================================================
+// submissions
+// ====================================================================
+
+api.post("/submissions", describeRoute({ summary: "Register a study's samples from ENA by accession (dry_run previews)", tags: ["submissions"], requestBody: { content: { "application/json": { schema: resolver(S.SubmissionRequest) } } }, responses: { "201": { description: "OK", content: { "application/json": { schema: resolver(S.SubmissionReceipt) } } }, "400": { description: "Not a study accession, or no runs found" }, "409": { description: "A run already belongs to another readset" }, "422": { description: "Bad request body" }, "502": { description: "ENA lookup failed" } } }), async (c) => {
+  const parsed = S.SubmissionRequest.safeParse(await json(c));
+  if (!parsed.success) return c.json({ detail: "accession is required; method is ena_accession; dry_run is a boolean" }, 422);
+  const accession = parsed.data.accession.trim();
+  const dry = parsed.data.dry_run;
+  const submission_id = dry ? "" : crypto.randomUUID().replaceAll("-", "");
+  const collection_id = accession.toUpperCase();
+  // The operator bearer is the only identity the Worker has (Python's name for it).
+  const submitted_by = "operator-token";
+  try {
+    // The database connection opens only after ENA has answered (store(c) connects lazily).
+    const source = classifySource(accession);
+    const rows = await fetchEnaRuns(accession);
+    const { kept, warnings: dropped } = dropNonMetagenomic(rows);
+    const samples = await groupSamples(kept, collection_id);
+    if (!samples.length) throw new AccessionError(`no runs found for '${accession}'`);
+    const { composition, warnings: amplicon } = libraryComposition(rows); // every run, so the approver sees what was dropped
+    const warnings = [...amplicon, ...dropped];
+    let status: "dry_run" | "succeeded";
+    let counts;
+    if (dry) {
+      const { conflicts, ...pv } = await (await store(c)).previewSubmission(samples);
+      if (conflicts.length) warnings.push(`${conflicts.length} run(s) already belong to another readset (${conflicts.join(", ")}); registering would fail`);
+      status = "dry_run";
+      counts = pv;
+    } else {
+      counts = await (await store(c)).createSubmission({ submission_id, accession, collection_id, source, submitted_by }, samples);
+      status = "succeeded";
+    }
+    return c.json({ submission_id, collection_id, source, type: "project", status, library_composition: composition, warnings, estimate: estimate(samples), ...counts }, 201);
+  } catch (err) {
+    let answer: { detail: string; status: 400 | 409 | 502 };
+    if (err instanceof AccessionError) answer = { detail: err.message, status: 400 };
+    else if (err instanceof EnaError) answer = { detail: `ENA lookup failed: ${err.message}`, status: 502 };
+    else if (err instanceof ReadsetConflict) answer = { detail: `runs already belong to another readset: ${err.runs.join(", ")}`, status: 409 };
+    else throw err;
+    if (!dry) await (await store(c)).recordFailedSubmission({ submission_id, accession, collection_id, submitted_by, error: answer.detail });
+    return c.json({ detail: answer.detail }, answer.status);
+  }
+});
+
+api.get("/submissions/:submission_id", describeRoute({ summary: "One submission record", tags: ["submissions"], responses: { "200": { description: "OK", content: { "application/json": { schema: resolver(S.Submission) } } }, "404": { description: "Unknown submission" } } }), async (c) => {
+  const row = await (await store(c)).getSubmission(c.req.param("submission_id"));
+  return row ? c.json(row) : c.json({ detail: `Submission '${c.req.param("submission_id")}' not found` }, 404);
+});
+
+// ====================================================================
 // admin
 // ====================================================================
 
@@ -464,9 +552,36 @@ api.post("/admin/heartbeat-watchdog", describeRoute({ summary: "Deprecated no-op
   });
 });
 
-api.post("/admin/requeue-dead-letter", describeRoute({ summary: "Return dead-lettered jobs to pending", tags: ["admin"], responses: { "200": { description: "OK" } } }), async (c) =>
-  c.json({ requeued: await (await store(c)).requeueDeadLetter() }),
-);
+api.get("/admin/dead-letter", describeRoute({ summary: "List dead-lettered jobs (filters: workflow_pk, collection, resolved)", tags: ["admin"], responses: { "200": { description: "OK", content: { "application/json": { schema: resolver(S.DeadLetterList) } } }, "422": { description: "Bad filter" } } }), async (c) => {
+  const pk = c.req.query("workflow_pk");
+  if (pk !== undefined && !/^-?\d+$/.test(pk)) return c.json({ detail: "workflow_pk must be an integer" }, 422);
+  const resolvedQ = c.req.query("resolved");
+  const resolvedValues: Record<string, boolean> = { true: true, "1": true, false: false, "0": false };
+  if (resolvedQ !== undefined && !(resolvedQ in resolvedValues)) return c.json({ detail: "resolved must be true or false" }, 422);
+  const limit = clamp(num(c.req.query("limit"), 100), 1, 1000);
+  const offset = Math.max(0, num(c.req.query("offset"), 0));
+  const res = await (await store(c)).listDeadLetter({
+    workflow_pk: pk === undefined ? null : Number(pk),
+    collection: c.req.query("collection") ?? null,
+    resolved: resolvedQ === undefined ? null : resolvedValues[resolvedQ],
+    limit,
+    offset,
+  });
+  return c.json({ ...res, limit, offset });
+});
+
+api.post("/admin/requeue-dead-letter", describeRoute({ summary: "Return dead-lettered jobs to pending (optional filters: workflow_pk, collection, job_ids)", tags: ["admin"], requestBody: { content: { "application/json": { schema: resolver(S.RequeueDeadLetterRequest) } } }, responses: { "200": { description: "OK", content: { "application/json": { schema: resolver(S.RequeuedDeadLetter) } } }, "422": { description: "Malformed filters" } } }), async (c) => {
+  const badFilters = () => c.json({ detail: "filters are workflow_pk (integer), collection (string) and job_ids (list of integers)" }, 422);
+  let body: unknown;
+  try {
+    body = await jsonOrEmpty(c);
+  } catch {
+    return badFilters();
+  }
+  const parsed = S.RequeueDeadLetterRequest.safeParse(body);
+  if (!parsed.success) return badFilters();
+  return c.json({ requeued: await (await store(c)).requeueDeadLetter(parsed.data) });
+});
 
 api.post("/admin/archive-retired", describeRoute({ summary: "Archive retired versions' jobs to R2 now instead of at the daily 06:00 UTC cron (?workflow_pk=)", tags: ["admin"], responses: { "200": { description: "OK" }, "422": { description: "workflow_pk is not an integer" } } }), async (c) => {
   const pk = c.req.query("workflow_pk");
@@ -694,6 +809,13 @@ export default {
 
 async function json(c: any): Promise<any> {
   return (await c.req.json().catch(() => ({}))) ?? {};
+}
+
+/** The JSON body; `{}` when the body is empty or JSON `null`. Throws SyntaxError on malformed JSON (unlike `json`, which swallows it). */
+async function jsonOrEmpty(c: Context<AppEnv>): Promise<unknown> {
+  const text = await c.req.text();
+  if (!text.trim()) return {};
+  return JSON.parse(text) ?? {};
 }
 
 function num(v: unknown, d: number): number {

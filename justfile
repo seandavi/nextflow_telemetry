@@ -181,7 +181,7 @@ pg-local:
 	docker run -d --rm --name nf-pg-local -e POSTGRES_PASSWORD=postgres -p 127.0.0.1:55432:5432 postgres:16-alpine
 	until docker exec nf-pg-local pg_isready -U postgres -h 127.0.0.1 >/dev/null 2>&1; do sleep 1; done
 	d=$(mktemp -d); mkdir -p "$d/events" "$d/blobs"; \
-	export SQLALCHEMY_URI=postgresql://postgres:postgres@127.0.0.1:55432/postgres DISPATCH_TOKEN=contract-token \
+	export SQLALCHEMY_URI=postgresql://postgres:postgres@127.0.0.1:55432/postgres DISPATCH_TOKEN=contract-token OPERATOR_TOKEN=contract-token \
 	  CLAIM_TTL_MINUTES=0.1 LIVENESS_MINUTES=0.1 DEADLINE_SWEEP_ENABLED=1 DEADLINE_SWEEP_SECONDS=1 BLOB_STORE_URL="$d/blobs" EVENTS_ARCHIVE_URL="$d/events" \
 	  V2_API_URL=http://127.0.0.1:8000/api; \
 	uv run alembic upgrade head && uv run uvicorn nextflow_telemetry.main:app --host 127.0.0.1 --port 8000

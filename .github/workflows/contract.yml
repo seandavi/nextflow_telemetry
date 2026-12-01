@@ -70,6 +70,7 @@ jobs:
     env:
       SQLALCHEMY_URI: postgresql://postgres:postgres@127.0.0.1:5432/postgres
       DISPATCH_TOKEN: contract-token
+      OPERATOR_TOKEN: contract-token   # /submissions checks this one (require_role_or_token)
       CLAIM_TTL_MINUTES: "0.1"
       LIVENESS_MINUTES: "0.1"
       DEADLINE_SWEEP_ENABLED: "1"
