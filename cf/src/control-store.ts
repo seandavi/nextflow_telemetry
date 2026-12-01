@@ -98,7 +98,7 @@ const RUNNING_PROCESSES_SQL = `
 
 /** Tables /admin/reset empties, with the row counts it reports. */
 const RESET_TABLES = ["task_events", "dead_letter", "jobs", "runs", "collection_samples", "collections",
-  "readset_runs", "samples", "workflows", "daemons"];
+  "readset_runs", "samples", "workflows", "daemons", "deadline_sweep"];
 
 const round2 = (n: number) => Math.round(n * 100) / 100;
 const pct = (part: number, whole: number) => (whole ? round2((100 * part) / whole) : 0);

@@ -73,7 +73,9 @@ Checked while writing this spec (`cf/`, `npm ci`: wrangler 3.114.17, miniflare 3
 - **#350 and #367 are unchanged** (see spec #374). A run whose wrapper keeps heartbeating keeps
   its liveness deadline moving. A heartbeat on a terminal run leaves its deadlines alone
   (`refreshLiveness` already guards that, #443).
-- **`/admin/reset` doesn't clear `deadline_sweep`.** Tests set the row themselves.
+- **`/admin/reset` clears `deadline_sweep`** (it is in `RESET_TABLES`), so a reset also forgets the
+  last sweep and the next sweep applies no outage grace. Tests that sweep still delete the row in
+  `beforeEach`, because the grace depends on its age within a file too.
 - **No deploy by the implement stage** (see Rollout).
 
 ### Departures from the issue and the design record

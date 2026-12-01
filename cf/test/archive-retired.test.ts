@@ -45,6 +45,7 @@ let store: ControlStore;
 
 beforeAll(resetDb);
 beforeEach(async () => {
+  await sql("delete from deadline_sweep");
   client = await connect(env);
   store = new ControlStore(client, deadlinePolicy(env));
 });
