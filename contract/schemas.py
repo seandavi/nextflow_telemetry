@@ -313,9 +313,82 @@ class Reconciled(Loose):
 
 
 class RequeuedDeadLetter(Loose):
-    """`POST admin/requeue-dead-letter`; no Zod schema."""
+    """Zod `RequeuedDeadLetter` (`POST admin/requeue-dead-letter`)."""
 
     requeued: int
+
+
+class BulkRegistered(Envelope):
+    """Zod `BulkRegistered` (`POST samples/bulk`)."""
+
+    received: int
+    samples_inserted: int
+    samples_updated: int
+    collections_created: int
+    memberships_added: int
+    readset_runs_added: int
+
+
+class SubmissionReceipt(Loose):
+    """Zod `SubmissionReceipt` (`POST submissions`). v1's extra `v2_written`/`v2_failed` pass."""
+
+    submission_id: str
+    collection_id: str
+    source: str
+    type: str
+    status: Literal["succeeded", "dry_run"]
+    samples_found: int
+    samples_added: int
+    samples_existing: int
+    library_composition: dict[str, dict[str, int]] | None
+    warnings: list[str]
+    estimate: dict[str, Any] | None
+
+
+class Submission(Loose):
+    """Zod `Submission` (`GET submissions/{id}`)."""
+
+    submission_id: str
+    method: str
+    accession: str | None
+    collection_id: str | None
+    source: str | None
+    type: str | None
+    submitted_by: str
+    status: Literal["succeeded", "failed"]
+    samples_found: int | None
+    samples_added: int | None
+    samples_existing: int | None
+    error: str | None
+    created_at: Iso
+
+
+class DeadLetterItem(Loose):
+    """Zod `DeadLetterItem`."""
+
+    id: int
+    job_id: int
+    workflow_pk: int
+    workflow_id: str
+    workflow_version: str
+    sample_id: str
+    readset_id: str | None
+    collections: list[str]
+    run_name: str | None
+    reason: str
+    created_at: Iso
+    resolved_at: Iso | None
+    job_status: JobStatus
+    retry_count: int
+
+
+class DeadLetterList(Envelope):
+    """Zod `DeadLetterList` (`GET admin/dead-letter`)."""
+
+    items: list[DeadLetterItem]
+    total: int
+    limit: int
+    offset: int
 
 
 class Submitted(Loose):
