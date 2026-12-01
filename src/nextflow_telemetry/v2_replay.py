@@ -19,7 +19,7 @@ from pathlib import Path
 from typing import Any
 
 from obstore.store import ObjectStore
-from sqlalchemy import select
+from sqlalchemy import insert, select
 from sqlalchemy.engine import make_url
 from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.ext.asyncio import AsyncEngine, create_async_engine
@@ -106,6 +106,14 @@ async def replay(engine: AsyncEngine, before: Snapshot, after: Snapshot, events:
     if cursor is None:
         raise ValueError("export AFTER has no events cursor")
     await import_snapshot(engine, before, replace=True)
+    # import_snapshot no longer writes the cursor (#446); this chain still needs it for the ingest.
+    async with engine.begin() as con:
+        await con.execute(cdb.ingest_cursor_tbl.delete().where(
+            cdb.ingest_cursor_tbl.c.stream == event_ingest.EVENTS_STREAM))
+        if before.manifest["events_cursor"] is not None:
+            c = before.manifest["events_cursor"]
+            await con.execute(insert(cdb.ingest_cursor_tbl).values(
+                stream=c["stream"], object_key=c["object_key"], line_offset=c["line_offset"]))
     result = await event_ingest.ingest_once(
         engine, events, now=datetime.now(timezone.utc), until=(cursor["object_key"], cursor["line_offset"]))
     if result.skipped:

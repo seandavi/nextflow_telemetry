@@ -1,6 +1,11 @@
 """Load a v2 ControlDO export (POST /admin/export) into the control-plane schema
 and verify it (ADR-0013 §8, #376). For scratch and staging databases and the M8
-cutover; deleted with ControlDO in M10."""
+cutover; deleted with ControlDO in M10.
+
+The target is the PlanetScale schema (`alembic -n planetscale`, ADR-0014 §8, #446). The
+`pg_main` chain still accepts it, for `v2_replay`. SNAPSHOT_DIR is a local copy of
+`exports/<id>/`; this module never talks to R2 (ops.yml fetches it in its own step).
+It writes no `run_task_counts`, `run_failed_tasks` or `ingest_cursor` rows."""
 from __future__ import annotations
 
 import argparse
@@ -22,16 +27,17 @@ from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.ext.asyncio import AsyncEngine, create_async_engine
 
 from . import control_db as cdb
+from .config import _normalize_sqlalchemy_uri
 from .db import metadata
 from .meta.store import readset_id
-from .services.event_ingest import EVENTS_STREAM
 from .utils import parse_srrs, srrs_to_sample_id
 
 EXPORT_FORMAT = 1
 # Insert order (FK parents first). job_counts is read only for the drift note.
 IMPORT_TABLES = ("samples", "collections", "collection_samples", "workflows", "runs", "jobs",
-                 "dead_letter", "daemons", "run_task_counts", "run_failed_tasks")
-SERIAL_TABLES = ("samples", "workflows", "jobs", "dead_letter", "run_failed_tasks")
+                 "dead_letter", "daemons")
+SERIAL_TABLES = ("samples", "workflows", "jobs", "dead_letter")
+PG_MAIN_ONLY_TABLES = ("run_task_counts", "run_failed_tasks")  # not imported; see import_snapshot
 INSERT_CHUNK = 5_000
 EXAMPLES = 20
 ROW_EXAMPLES = 5
@@ -167,34 +173,28 @@ def _table(name: str):
 
 async def import_snapshot(engine: AsyncEngine, snapshot: Snapshot, *, replace: bool) -> None:
     """One transaction (engine.begin()):
-    1. If replace: TRUNCATE (one statement, no CASCADE) IMPORT_TABLES + readset_runs, then
-       DELETE FROM ingest_cursor WHERE stream = EVENTS_STREAM. Otherwise, if any of
-       those tables has a row, or the cursor row exists, raise TargetNotEmpty.
+    1. If replace: TRUNCATE (one statement, no CASCADE) IMPORT_TABLES + readset_runs, plus
+       the PG_MAIN_ONLY_TABLES that exist in the target.
+       Otherwise, if any of those tables has a row, raise TargetNotEmpty.
     2. Insert to_pg_rows() in IMPORT_TABLES order, then readset_runs, each via
        con.execute(insert(table), chunk) in INSERT_CHUNK chunks.
-    3. If manifest events_cursor is not None: insert ingest_cursor(stream, object_key,
-       line_offset). updated_at uses its server default.
-    4. Reset each SERIAL_TABLES sequence (SQL below)."""
+    3. Reset each SERIAL_TABLES sequence (SQL below)."""
     rows = to_pg_rows(snapshot)
     order = (*IMPORT_TABLES, "readset_runs")
-    cursor = snapshot.manifest["events_cursor"]
     async with engine.begin() as con:
         if replace:
-            await con.execute(text("truncate " + ", ".join(order)))
-            await con.execute(cdb.ingest_cursor_tbl.delete().where(cdb.ingest_cursor_tbl.c.stream == EVENTS_STREAM))
+            # On the pg_main chain these two reference runs, and TRUNCATE refuses a referenced
+            # table unless its referrers go in the same statement. The PlanetScale chain has neither.
+            referrers = [t for t in PG_MAIN_ONLY_TABLES
+                         if (await con.execute(text("select to_regclass(:t)"), {"t": t})).scalar() is not None]
+            await con.execute(text("truncate " + ", ".join([*order, *referrers])))
         else:
             for name in order:
                 if (await con.execute(select(_table(name)).limit(1))).first() is not None:
                     raise TargetNotEmpty(f"table {name} already has rows; use --replace on a scratch database")
-            found = await con.execute(select(cdb.ingest_cursor_tbl).where(cdb.ingest_cursor_tbl.c.stream == EVENTS_STREAM))
-            if found.first() is not None:
-                raise TargetNotEmpty("ingest_cursor already has a row; use --replace on a scratch database")
         for name in order:
             for i in range(0, len(rows[name]), INSERT_CHUNK):
                 await con.execute(insert(_table(name)), rows[name][i:i + INSERT_CHUNK])
-        if cursor is not None:
-            await con.execute(insert(cdb.ingest_cursor_tbl).values(
-                stream=cursor["stream"], object_key=cursor["object_key"], line_offset=cursor["line_offset"]))
         for name in SERIAL_TABLES:  # name comes from the constant above
             await con.execute(text(
                 f"select setval(pg_get_serial_sequence(cast(:t as text), 'id'),"
@@ -306,15 +306,6 @@ async def verify(engine: AsyncEngine, snapshot: Snapshot) -> dict[str, Any]:
         if bad_wf:
             failures.append(f"workflows: {len(bad_wf)} scope/params mismatches")
 
-        # event cursor
-        row = (await fetch(select(cdb.ingest_cursor_tbl).where(cdb.ingest_cursor_tbl.c.stream == EVENTS_STREAM)))
-        pg_cursor = {k: row[0][k] for k in ("stream", "object_key", "line_offset")} if row else None
-        report["events_cursor"] = {"manifest": manifest["events_cursor"], "postgres": pg_cursor}
-        if manifest["events_cursor"] is None:
-            failures.append("events_cursor: no event cursor: the sink had never flushed")
-        elif manifest["events_cursor"] != pg_cursor:
-            failures.append("events_cursor: differs from the ingest_cursor row")
-
     # informational: v2's own counter table against its own jobs
     counts = {(c["workflow_pk"], c["status"]): c["n"] for c in snapshot.tables["job_counts"]}
     jobs_by = Counter((j["workflow_pk"], j["status"]) for j in snapshot.tables["jobs"])
@@ -350,8 +341,7 @@ def main(argv: list[str] | None = None) -> None:
         print("v2 import: set SQLALCHEMY_URI to the target PostgreSQL URI", file=sys.stderr)
         raise SystemExit(2)
     try:
-        report = asyncio.run(_run(args.snapshot_dir, uri.replace("postgresql://", "postgresql+asyncpg://", 1),
-                                  args.replace))
+        report = asyncio.run(_run(args.snapshot_dir, _normalize_sqlalchemy_uri(uri), args.replace))
     except (ValueError, OSError, TargetNotEmpty) as e:
         print(f"v2 import: {e}", file=sys.stderr)
         raise SystemExit(2)

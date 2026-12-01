@@ -15,6 +15,8 @@ from sqlalchemy.ext.asyncio import create_async_engine
 from nextflow_telemetry import control_db as cdb
 from nextflow_telemetry import v2_import
 from nextflow_telemetry.utils import srrs_to_sample_id
+from test_planetscale_migrations import _alembic
+from test_control_plane_migration import _scratch_db
 from nextflow_telemetry.v2_import import (
     Snapshot,
     TargetNotEmpty,
@@ -253,7 +255,6 @@ def test_import_is_clean_and_keeps_ids_and_timestamps(db_url, export_dir):
     async def read(engine):
         async with engine.connect() as con:
             jobs = (await con.execute(select(cdb.jobs_tbl.c.id, cdb.jobs_tbl.c.created_at))).all()
-            cursor = (await con.execute(select(cdb.ingest_cursor_tbl))).one()
             n_runs = (await con.execute(text("select count(*) from readset_runs"))).scalar_one()
             running = (await con.execute(select(cdb.runs_tbl.c.liveness_deadline)
                                          .where(cdb.runs_tbl.c.run_name == "r-running"))).scalar_one()
@@ -262,12 +263,11 @@ def test_import_is_clean_and_keeps_ids_and_timestamps(db_url, export_dir):
             new_id = (await con.execute(insert(cdb.jobs_tbl).values(
                 sample_id=v2_tables()["samples"][0]["sample_id"], workflow_pk=1, workflow_id="cmgd",
                 workflow_version="1", priority=1, status="pending").returning(cdb.jobs_tbl.c.id))).scalar_one()
-        return jobs, cursor, n_runs, running, new_id
+        return jobs, n_runs, running, new_id
 
-    jobs, cursor, n_runs, running, new_id = with_engine(db_url, read)
+    jobs, n_runs, running, new_id = with_engine(db_url, read)
     assert sorted(j.id for j in jobs) == [5, 9, 12, 20, 31, 40]
     assert {j.created_at for j in jobs} == {datetime(2026, 10, 30, 10, 0, tzinfo=timezone.utc)}
-    assert (cursor.stream, cursor.object_key, cursor.line_offset) == tuple(CURSOR.values())
     assert n_runs == len(ZELLER) + 2
     assert running == datetime(2026, 10, 30, 10, 40, tzinfo=timezone.utc)
     assert new_id > 500
@@ -310,18 +310,39 @@ def test_import_and_verify_carry_job_priority(db_url, tmp_path):
     assert len([f for f in report["failures"] if f.startswith("tables.jobs")]) == 1, report["failures"]
 
 
-def test_missing_events_cursor_imports_but_is_not_clean(db_url, tmp_path):
-    snapshot = read_snapshot(write_export(tmp_path, v2_tables(), cursor=None))
-    report = import_and_verify(db_url, snapshot)
-    assert not report["clean"]
-    assert any("no event cursor" in f for f in report["failures"])
+@pytest.mark.parametrize("cursor", [CURSOR, None])
+def test_import_ignores_events_cursor(db_url, tmp_path, cursor):
+    snapshot = read_snapshot(write_export(tmp_path, v2_tables(), cursor=cursor))
+    assert import_and_verify(db_url, snapshot)["clean"]
     assert sql(db_url, "select count(*) from ingest_cursor")[0][0] == 0
+    assert sql(db_url, "select count(*) from run_task_counts")[0][0] == 0
+    assert sql(db_url, "select count(*) from run_failed_tasks")[0][0] == 0
+
+
+def test_import_into_planetscale_chain(db_url, export_dir):
+    """The PlanetScale baseline has no run_task_counts, run_failed_tasks or ingest_cursor; the
+    fixture still carries the first two, and they are ignored."""
+    url = _scratch_db(db_url, "nf_import_planetscale")
+    _alembic(url, "upgrade", "head")
+    report = import_and_verify(url, read_snapshot(export_dir), replace=True)
+    assert report["clean"], report["failures"]
+    assert "events_cursor" not in report
+    assert sql(url, "select count(*) from jobs")[0][0] == 6
 
 
 # --- CLI --------------------------------------------------------------------
 
 def test_main_prints_report_and_exits_zero(db_url, export_dir, monkeypatch, capsys):
     monkeypatch.setenv("SQLALCHEMY_URI", db_url)
+    with pytest.raises(SystemExit) as exit_info:
+        v2_import.main([str(export_dir)])
+    assert exit_info.value.code == 0
+    assert json.loads(capsys.readouterr().out)["clean"] is True
+
+
+def test_main_normalizes_planetscale_url(db_url, export_dir, monkeypatch, capsys):
+    """PlanetScale URLs carry libpq sslmode and sslrootcert, which asyncpg does not take."""
+    monkeypatch.setenv("SQLALCHEMY_URI", db_url + "?sslmode=disable&sslrootcert=system")
     with pytest.raises(SystemExit) as exit_info:
         v2_import.main([str(export_dir)])
     assert exit_info.value.code == 0
