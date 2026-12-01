@@ -1,0 +1,929 @@
+{
+ "workflows": [
+  {
+   "workflow_id": "cmgd_nextflow",
+   "version": "2.2.1",
+   "status": "active"
+  },
+  {
+   "workflow_id": "cmgd_nextflow",
+   "version": "2.2.0",
+   "status": "retired"
+  }
+ ],
+ "runs": [
+  {
+   "run_name": "run-a",
+   "workflow_id": "cmgd_nextflow",
+   "workflow_version": "2.2.1"
+  },
+  {
+   "run_name": "run-b",
+   "workflow_id": "cmgd_nextflow",
+   "workflow_version": "2.2.0"
+  }
+ ],
+ "collections": {
+  "CohortX": [
+   "s1",
+   "s2"
+  ]
+ },
+ "events": [
+  {
+   "run_name": "run-a",
+   "event": "started",
+   "utc_time": "2026-11-01T00:00:00.000Z",
+   "source": "weblog",
+   "run_id": "id-run-a",
+   "sample_id": null,
+   "process": null,
+   "received_at": "2026-11-01T00:00:00.120Z",
+   "payload": {
+    "runId": "id-run-a",
+    "runName": "run-a",
+    "event": "started",
+    "utcTime": "2026-11-01T00:00:00.000Z",
+    "metadata": {
+     "workflow": {
+      "success": true
+     }
+    }
+   }
+  },
+  {
+   "run_name": "run-b",
+   "event": "started",
+   "utc_time": "2026-11-02T04:00:00.000Z",
+   "source": "weblog",
+   "run_id": "id-run-b",
+   "sample_id": null,
+   "process": null,
+   "received_at": "2026-11-02T04:00:00.120Z",
+   "payload": {
+    "runId": "id-run-b",
+    "runName": "run-b",
+    "event": "started",
+    "utcTime": "2026-11-02T04:00:00.000Z",
+    "metadata": {
+     "workflow": {
+      "success": true
+     }
+    }
+   }
+  },
+  {
+   "run_name": "run-a",
+   "event": "process_submitted",
+   "utc_time": "2026-11-01T00:30:00.000Z",
+   "source": "weblog",
+   "run_id": "id-run-a",
+   "sample_id": "s1",
+   "process": "cmgd:FASTP",
+   "received_at": "2026-11-01T00:30:00.120Z",
+   "payload": {
+    "runId": "id-run-a",
+    "runName": "run-a",
+    "event": "process_submitted",
+    "utcTime": "2026-11-01T00:30:00.000Z",
+    "trace": {
+     "task_id": 1,
+     "tag": "s1",
+     "process": "cmgd:FASTP",
+     "status": "",
+     "hash": "01/abcdef",
+     "name": "cmgd:FASTP (s1)",
+     "attempt": 1
+    }
+   }
+  },
+  {
+   "run_name": "run-a",
+   "event": "process_started",
+   "utc_time": "2026-11-01T00:45:00.000Z",
+   "source": "weblog",
+   "run_id": "id-run-a",
+   "sample_id": "s1",
+   "process": "cmgd:FASTP",
+   "received_at": "2026-11-01T00:45:00.120Z",
+   "payload": {
+    "runId": "id-run-a",
+    "runName": "run-a",
+    "event": "process_started",
+    "utcTime": "2026-11-01T00:45:00.000Z",
+    "trace": {
+     "task_id": 1,
+     "tag": "s1",
+     "process": "cmgd:FASTP",
+     "status": "",
+     "hash": "01/abcdef",
+     "name": "cmgd:FASTP (s1)",
+     "attempt": 1
+    }
+   }
+  },
+  {
+   "run_name": "run-a",
+   "event": "process_completed",
+   "utc_time": "2026-11-01T01:00:00.000Z",
+   "source": "weblog",
+   "run_id": "id-run-a",
+   "sample_id": "s1",
+   "process": "cmgd:FASTP",
+   "received_at": "2026-11-01T01:00:00.120Z",
+   "payload": {
+    "runId": "id-run-a",
+    "runName": "run-a",
+    "event": "process_completed",
+    "utcTime": "2026-11-01T01:00:00.000Z",
+    "trace": {
+     "task_id": 1,
+     "tag": "s1",
+     "process": "cmgd:FASTP",
+     "status": "COMPLETED",
+     "hash": "01/abcdef",
+     "name": "cmgd:FASTP (s1)",
+     "attempt": 1,
+     "exit": "0",
+     "cpus": 8,
+     "memory": 17179869184,
+     "time": 86400000,
+     "realtime": 60000,
+     "%cpu": 400.0,
+     "%mem": 1.5,
+     "peak_rss": 4294967296,
+     "read_bytes": 1073741824,
+     "write_bytes": 1073741824,
+     "rchar": 2147483648,
+     "wchar": 1073741824
+    }
+   }
+  },
+  {
+   "run_name": "run-a",
+   "event": "process_submitted",
+   "utc_time": "2026-11-01T01:30:00.000Z",
+   "source": "weblog",
+   "run_id": "id-run-a",
+   "sample_id": "s1",
+   "process": "cmgd:KRAKEN",
+   "received_at": "2026-11-01T01:30:00.120Z",
+   "payload": {
+    "runId": "id-run-a",
+    "runName": "run-a",
+    "event": "process_submitted",
+    "utcTime": "2026-11-01T01:30:00.000Z",
+    "trace": {
+     "task_id": 2,
+     "tag": "s1",
+     "process": "cmgd:KRAKEN",
+     "status": "",
+     "hash": "02/abcdef",
+     "name": "cmgd:KRAKEN (s1)",
+     "attempt": 1
+    }
+   }
+  },
+  {
+   "run_name": "run-a",
+   "event": "process_completed",
+   "utc_time": "2026-11-01T02:00:00.000Z",
+   "source": "weblog",
+   "run_id": "id-run-a",
+   "sample_id": "s1",
+   "process": "cmgd:KRAKEN",
+   "received_at": "2026-11-01T02:00:00.120Z",
+   "payload": {
+    "runId": "id-run-a",
+    "runName": "run-a",
+    "event": "process_completed",
+    "utcTime": "2026-11-01T02:00:00.000Z",
+    "trace": {
+     "task_id": 2,
+     "tag": "s1",
+     "process": "cmgd:KRAKEN",
+     "status": "COMPLETED",
+     "hash": "02/abcdef",
+     "name": "cmgd:KRAKEN (s1)",
+     "attempt": 1,
+     "exit": "0",
+     "cpus": 4,
+     "memory": 8589934592,
+     "time": 86400000,
+     "realtime": 60000,
+     "%cpu": 100.0,
+     "%mem": 3.25,
+     "peak_rss": 6442450944,
+     "read_bytes": 1073741824,
+     "write_bytes": 1073741824,
+     "rchar": 2147483648,
+     "wchar": 1073741824
+    }
+   }
+  },
+  {
+   "run_name": "run-a",
+   "event": "process_completed",
+   "utc_time": "2026-11-01T03:00:00.000Z",
+   "source": "weblog",
+   "run_id": "id-run-a",
+   "sample_id": "s1",
+   "process": "cmgd:MARK_COMPLETE",
+   "received_at": "2026-11-01T03:00:00.120Z",
+   "payload": {
+    "runId": "id-run-a",
+    "runName": "run-a",
+    "event": "process_completed",
+    "utcTime": "2026-11-01T03:00:00.000Z",
+    "trace": {
+     "task_id": 3,
+     "tag": "s1",
+     "process": "cmgd:MARK_COMPLETE",
+     "status": "COMPLETED",
+     "hash": "03/abcdef",
+     "name": "cmgd:MARK_COMPLETE (s1)",
+     "attempt": 1,
+     "exit": "0",
+     "realtime": 100
+    }
+   }
+  },
+  {
+   "run_name": "run-a",
+   "event": "process_completed",
+   "utc_time": "2026-11-01T03:30:00.000Z",
+   "source": "weblog",
+   "run_id": "id-run-a",
+   "sample_id": "s1",
+   "process": "cmgd:ALIGN_FINISHED",
+   "received_at": "2026-11-01T03:30:00.120Z",
+   "payload": {
+    "runId": "id-run-a",
+    "runName": "run-a",
+    "event": "process_completed",
+    "utcTime": "2026-11-01T03:30:00.000Z",
+    "trace": {
+     "task_id": 11,
+     "tag": "s1",
+     "process": "cmgd:ALIGN_FINISHED",
+     "status": "COMPLETED",
+     "hash": "0b/abcdef",
+     "name": "cmgd:ALIGN_FINISHED (s1)",
+     "attempt": 1,
+     "exit": "0",
+     "cpus": 2,
+     "memory": 4294967296,
+     "time": 86400000,
+     "realtime": 60000,
+     "%cpu": 400.0,
+     "%mem": 1.5,
+     "peak_rss": 1073741824,
+     "read_bytes": 1073741824,
+     "write_bytes": 1073741824,
+     "rchar": 2147483648,
+     "wchar": 1073741824
+    }
+   }
+  },
+  {
+   "run_name": "run-a",
+   "event": "process_submitted",
+   "utc_time": "2026-11-02T00:30:00.000Z",
+   "source": "weblog",
+   "run_id": "id-run-a",
+   "sample_id": "s2",
+   "process": "cmgd:FASTP",
+   "received_at": "2026-11-02T00:30:00.120Z",
+   "payload": {
+    "runId": "id-run-a",
+    "runName": "run-a",
+    "event": "process_submitted",
+    "utcTime": "2026-11-02T00:30:00.000Z",
+    "trace": {
+     "task_id": 4,
+     "tag": "s2",
+     "process": "cmgd:FASTP",
+     "status": "",
+     "hash": "04/abcdef",
+     "name": "cmgd:FASTP (s2)",
+     "attempt": 1
+    }
+   }
+  },
+  {
+   "run_name": "run-a",
+   "event": "process_started",
+   "utc_time": "2026-11-02T00:45:00.000Z",
+   "source": "weblog",
+   "run_id": "id-run-a",
+   "sample_id": "s2",
+   "process": "cmgd:FASTP",
+   "received_at": "2026-11-02T00:45:00.120Z",
+   "payload": {
+    "runId": "id-run-a",
+    "runName": "run-a",
+    "event": "process_started",
+    "utcTime": "2026-11-02T00:45:00.000Z",
+    "trace": {
+     "task_id": 4,
+     "tag": "s2",
+     "process": "cmgd:FASTP",
+     "status": "",
+     "hash": "04/abcdef",
+     "name": "cmgd:FASTP (s2)",
+     "attempt": 1
+    }
+   }
+  },
+  {
+   "run_name": "run-a",
+   "event": "process_completed",
+   "utc_time": "2026-11-02T01:00:00.000Z",
+   "source": "weblog",
+   "run_id": "id-run-a",
+   "sample_id": "s2",
+   "process": "cmgd:FASTP",
+   "received_at": "2026-11-02T01:00:00.120Z",
+   "payload": {
+    "runId": "id-run-a",
+    "runName": "run-a",
+    "event": "process_completed",
+    "utcTime": "2026-11-02T01:00:00.000Z",
+    "trace": {
+     "task_id": 4,
+     "tag": "s2",
+     "process": "cmgd:FASTP",
+     "status": "FAILED",
+     "hash": "04/abcdef",
+     "name": "cmgd:FASTP (s2)",
+     "attempt": 1,
+     "exit": 137,
+     "error_action": "RETRY",
+     "cpus": 8,
+     "memory": 17179869184,
+     "time": 86400000,
+     "realtime": 60000,
+     "%cpu": 250.5,
+     "%mem": 1.5,
+     "peak_rss": 18253611008,
+     "read_bytes": 1073741824,
+     "write_bytes": 1073741824,
+     "rchar": 2147483648,
+     "wchar": 1073741824
+    }
+   }
+  },
+  {
+   "run_name": "run-a",
+   "event": "process_completed",
+   "utc_time": "2026-11-02T02:00:00.000Z",
+   "source": "weblog",
+   "run_id": "id-run-a",
+   "sample_id": "s2",
+   "process": "cmgd:FASTP",
+   "received_at": "2026-11-02T02:00:00.120Z",
+   "payload": {
+    "runId": "id-run-a",
+    "runName": "run-a",
+    "event": "process_completed",
+    "utcTime": "2026-11-02T02:00:00.000Z",
+    "trace": {
+     "task_id": 5,
+     "tag": "s2",
+     "process": "cmgd:FASTP",
+     "status": "COMPLETED",
+     "hash": "05/abcdef",
+     "name": "cmgd:FASTP (s2)",
+     "attempt": "2",
+     "exit": "0",
+     "cpus": "16",
+     "memory": 34359738368,
+     "time": 86400000,
+     "realtime": 60000,
+     "%cpu": "800.0",
+     "%mem": "2.5",
+     "peak_rss": 4294967296,
+     "read_bytes": 1073741824,
+     "write_bytes": 1073741824,
+     "rchar": 2147483648,
+     "wchar": 1073741824
+    }
+   }
+  },
+  {
+   "run_name": "run-a",
+   "event": "process_completed",
+   "utc_time": "2026-11-02T03:00:00.000Z",
+   "source": "weblog",
+   "run_id": "id-run-a",
+   "sample_id": "s2",
+   "process": "cmgd:KRAKEN",
+   "received_at": "2026-11-02T03:00:00.120Z",
+   "payload": {
+    "runId": "id-run-a",
+    "runName": "run-a",
+    "event": "process_completed",
+    "utcTime": "2026-11-02T03:00:00.000Z",
+    "trace": {
+     "task_id": 6,
+     "tag": "s2",
+     "process": "cmgd:KRAKEN",
+     "status": "FAILED",
+     "hash": "06/abcdef",
+     "name": "cmgd:KRAKEN (s2)",
+     "attempt": 1,
+     "exit": "1",
+     "error_action": "FINISH",
+     "cpus": 4,
+     "memory": 8589934592,
+     "time": 86400000,
+     "realtime": 60000,
+     "%cpu": 400.0,
+     "%mem": 1.5,
+     "peak_rss": 4294967296,
+     "read_bytes": 1073741824,
+     "write_bytes": 1073741824,
+     "rchar": 2147483648,
+     "wchar": 1073741824
+    }
+   }
+  },
+  {
+   "run_name": "run-a",
+   "event": "process_completed",
+   "utc_time": "2026-11-03T01:00:00.000Z",
+   "source": "weblog",
+   "run_id": "id-run-a",
+   "sample_id": "s3",
+   "process": "cmgd:ALIGN",
+   "received_at": "2026-11-03T01:00:00.120Z",
+   "payload": {
+    "runId": "id-run-a",
+    "runName": "run-a",
+    "event": "process_completed",
+    "utcTime": "2026-11-03T01:00:00.000Z",
+    "trace": {
+     "task_id": 7,
+     "tag": "s3",
+     "process": "cmgd:ALIGN",
+     "status": "FAILED",
+     "hash": "07/abcdef",
+     "name": "cmgd:ALIGN (s3)",
+     "attempt": 1,
+     "error_action": "RETRY",
+     "cpus": 8,
+     "memory": 2147483648,
+     "time": 86400000,
+     "realtime": 60000,
+     "%cpu": 400.0,
+     "%mem": 1.5,
+     "peak_rss": 3221225472,
+     "read_bytes": 1073741824,
+     "write_bytes": 1073741824,
+     "rchar": 2147483648,
+     "wchar": 1073741824
+    }
+   }
+  },
+  {
+   "run_name": "run-a",
+   "event": "process_completed",
+   "utc_time": "2026-11-03T02:00:00.000Z",
+   "source": "weblog",
+   "run_id": "id-run-a",
+   "sample_id": "s3",
+   "process": "cmgd:ALIGN",
+   "received_at": "2026-11-03T02:00:00.120Z",
+   "payload": {
+    "runId": "id-run-a",
+    "runName": "run-a",
+    "event": "process_completed",
+    "utcTime": "2026-11-03T02:00:00.000Z",
+    "trace": {
+     "task_id": 8,
+     "tag": "s3",
+     "process": "cmgd:ALIGN",
+     "status": "FAILED",
+     "hash": "08/abcdef",
+     "name": "cmgd:ALIGN (s3)",
+     "attempt": 2,
+     "exit": "137",
+     "error_action": "RETRY",
+     "cpus": 8,
+     "memory": 4294967296,
+     "time": 86400000,
+     "realtime": 60000,
+     "%cpu": 400.0,
+     "%mem": 1.5,
+     "peak_rss": 5368709120,
+     "read_bytes": 1073741824,
+     "write_bytes": 1073741824,
+     "rchar": 2147483648,
+     "wchar": 1073741824
+    }
+   }
+  },
+  {
+   "run_name": "run-a",
+   "event": "process_completed",
+   "utc_time": "2026-11-03T03:00:00.000Z",
+   "source": "weblog",
+   "run_id": "id-run-a",
+   "sample_id": "s3",
+   "process": "cmgd:ALIGN",
+   "received_at": "2026-11-03T03:00:00.120Z",
+   "payload": {
+    "runId": "id-run-a",
+    "runName": "run-a",
+    "event": "process_completed",
+    "utcTime": "2026-11-03T03:00:00.000Z",
+    "trace": {
+     "task_id": 9,
+     "tag": "s3",
+     "process": "cmgd:ALIGN",
+     "status": "COMPLETED",
+     "hash": "09/abcdef",
+     "name": "cmgd:ALIGN (s3)",
+     "attempt": 3,
+     "exit": "0",
+     "cpus": 8,
+     "memory": 8589934592,
+     "time": 86400000,
+     "realtime": 60000,
+     "%cpu": 400.0,
+     "%mem": 1.5,
+     "peak_rss": 6442450944,
+     "read_bytes": 1073741824,
+     "write_bytes": 1073741824,
+     "rchar": 2147483648,
+     "wchar": 1073741824
+    }
+   }
+  },
+  {
+   "run_name": "run-a",
+   "event": "process_completed",
+   "utc_time": "2026-11-03T04:00:00.000Z",
+   "source": "weblog",
+   "run_id": "id-run-a",
+   "sample_id": "s3",
+   "process": "cmgd:FASTP",
+   "received_at": "2026-11-03T04:00:00.120Z",
+   "payload": {
+    "runId": "id-run-a",
+    "runName": "run-a",
+    "event": "process_completed",
+    "utcTime": "2026-11-03T04:00:00.000Z",
+    "trace": {
+     "task_id": 10,
+     "tag": "s3",
+     "process": "cmgd:FASTP",
+     "status": "ABORTED",
+     "hash": "0a/abcdef",
+     "name": "cmgd:FASTP (s3)",
+     "attempt": 1,
+     "exit": 143,
+     "cpus": 8,
+     "memory": 17179869184,
+     "time": 86400000,
+     "realtime": 60000,
+     "%mem": 1.5,
+     "peak_rss": 4294967296,
+     "read_bytes": 1073741824,
+     "write_bytes": 1073741824,
+     "rchar": 2147483648,
+     "wchar": 1073741824
+    }
+   }
+  },
+  {
+   "run_name": "run-a",
+   "event": "completed",
+   "utc_time": "2026-11-04T12:00:00.000Z",
+   "source": "weblog",
+   "run_id": "id-run-a",
+   "sample_id": null,
+   "process": null,
+   "received_at": "2026-11-04T12:00:00.120Z",
+   "payload": {
+    "runId": "id-run-a",
+    "runName": "run-a",
+    "event": "completed",
+    "utcTime": "2026-11-04T12:00:00.000Z",
+    "metadata": {
+     "workflow": {
+      "success": true
+     }
+    }
+   }
+  },
+  {
+   "run_name": "run-b",
+   "event": "process_completed",
+   "utc_time": "2026-11-02T05:00:00.000Z",
+   "source": "weblog",
+   "run_id": "id-run-b",
+   "sample_id": "s1",
+   "process": "cmgd:FASTP",
+   "received_at": "2026-11-02T05:00:00.120Z",
+   "payload": {
+    "runId": "id-run-b",
+    "runName": "run-b",
+    "event": "process_completed",
+    "utcTime": "2026-11-02T05:00:00.000Z",
+    "trace": {
+     "task_id": 1,
+     "tag": "s1",
+     "process": "cmgd:FASTP",
+     "status": "FAILED",
+     "hash": "01/abcdef",
+     "name": "cmgd:FASTP (s1)",
+     "attempt": 1,
+     "exit": "1",
+     "error_action": "FINISH",
+     "cpus": 8,
+     "memory": 17179869184,
+     "time": 86400000,
+     "realtime": 120000,
+     "%cpu": 400.0,
+     "%mem": 1.5,
+     "peak_rss": 4294967296,
+     "read_bytes": 1073741824,
+     "write_bytes": 1073741824,
+     "rchar": 2147483648,
+     "wchar": 1073741824
+    }
+   }
+  },
+  {
+   "run_name": "run-b",
+   "event": "process_completed",
+   "utc_time": "2026-11-02T06:00:00.000Z",
+   "source": "weblog",
+   "run_id": "id-run-b",
+   "sample_id": "s1",
+   "process": "cmgd:KRAKEN",
+   "received_at": "2026-11-02T06:00:00.120Z",
+   "payload": {
+    "runId": "id-run-b",
+    "runName": "run-b",
+    "event": "process_completed",
+    "utcTime": "2026-11-02T06:00:00.000Z",
+    "trace": {
+     "task_id": 2,
+     "tag": "s1",
+     "process": "cmgd:KRAKEN",
+     "status": "FAILED",
+     "hash": "02/abcdef",
+     "name": "cmgd:KRAKEN (s1)",
+     "attempt": 1,
+     "exit": "137",
+     "error_action": "RETRY",
+     "cpus": 4,
+     "memory": 8589934592,
+     "time": 86400000,
+     "realtime": 60000,
+     "%cpu": 400.0,
+     "%mem": 1.5,
+     "peak_rss": 9663676416,
+     "read_bytes": 1073741824,
+     "write_bytes": 1073741824,
+     "rchar": 2147483648,
+     "wchar": 1073741824
+    }
+   }
+  },
+  {
+   "run_name": "run-b",
+   "event": "process_completed",
+   "utc_time": "2026-11-03T07:00:00.000Z",
+   "source": "weblog",
+   "run_id": "id-run-b",
+   "sample_id": "s4",
+   "process": "cmgd:FASTP",
+   "received_at": "2026-11-03T07:00:00.120Z",
+   "payload": {
+    "runId": "id-run-b",
+    "runName": "run-b",
+    "event": "process_completed",
+    "utcTime": "2026-11-03T07:00:00.000Z",
+    "trace": {
+     "task_id": 3,
+     "tag": "s4",
+     "process": "cmgd:FASTP",
+     "status": "COMPLETED",
+     "hash": "03/abcdef",
+     "name": "cmgd:FASTP (s4)",
+     "attempt": 1,
+     "exit": "0",
+     "cpus": 8,
+     "memory": 17179869184,
+     "time": 86400000,
+     "realtime": 60000,
+     "%cpu": 400.0,
+     "%mem": 1.5,
+     "peak_rss": 4294967296,
+     "read_bytes": 1073741824,
+     "write_bytes": 1073741824
+    }
+   }
+  },
+  {
+   "run_name": "run-b",
+   "event": "process_completed",
+   "utc_time": "2026-11-03T08:00:00.000Z",
+   "source": "weblog",
+   "run_id": "id-run-b",
+   "sample_id": "s4",
+   "process": "cmgd:KRAKEN",
+   "received_at": "2026-11-03T08:00:00.120Z",
+   "payload": {
+    "runId": "id-run-b",
+    "runName": "run-b",
+    "event": "process_completed",
+    "utcTime": "2026-11-03T08:00:00.000Z",
+    "trace": {
+     "task_id": 4,
+     "tag": "s4",
+     "process": "cmgd:KRAKEN",
+     "status": "FAILED",
+     "hash": "04/abcdef",
+     "name": "cmgd:KRAKEN (s4)",
+     "attempt": 2,
+     "exit": "1",
+     "error_action": "FINISH",
+     "cpus": 4,
+     "memory": 8589934592,
+     "time": 86400000,
+     "realtime": 60000,
+     "%cpu": 400.0,
+     "%mem": 1.5,
+     "peak_rss": 4294967296,
+     "read_bytes": 1073741824,
+     "write_bytes": 1073741824,
+     "rchar": 2147483648,
+     "wchar": 1073741824
+    }
+   }
+  },
+  {
+   "run_name": "run-b",
+   "event": "completed",
+   "utc_time": "2026-11-04T13:00:00.000Z",
+   "source": "weblog",
+   "run_id": "id-run-b",
+   "sample_id": null,
+   "process": null,
+   "received_at": "2026-11-04T13:00:00.120Z",
+   "payload": {
+    "runId": "id-run-b",
+    "runName": "run-b",
+    "event": "completed",
+    "utcTime": "2026-11-04T13:00:00.000Z",
+    "metadata": {
+     "workflow": {
+      "success": true
+     }
+    }
+   }
+  },
+  {
+   "run_name": "run-c",
+   "event": "process_completed",
+   "utc_time": "2026-11-04T01:00:00.000Z",
+   "source": "weblog",
+   "run_id": "id-run-c",
+   "sample_id": "s5",
+   "process": "cmgd:FASTP",
+   "received_at": "2026-11-04T01:00:00.120Z",
+   "payload": {
+    "runId": "id-run-c",
+    "runName": "run-c",
+    "event": "process_completed",
+    "utcTime": "2026-11-04T01:00:00.000Z",
+    "trace": {
+     "task_id": 1,
+     "tag": "s5",
+     "process": "cmgd:FASTP",
+     "status": "COMPLETED",
+     "hash": "01/abcdef",
+     "name": "cmgd:FASTP (s5)",
+     "attempt": 1,
+     "exit": "0",
+     "cpus": 8,
+     "memory": 17179869184,
+     "time": 86400000,
+     "realtime": 60000,
+     "%cpu": 400.0,
+     "%mem": 1.5,
+     "peak_rss": 4294967296,
+     "read_bytes": 1073741824,
+     "write_bytes": 1073741824,
+     "rchar": 2147483648,
+     "wchar": 1073741824
+    }
+   }
+  },
+  {
+   "run_name": "run-c",
+   "event": "process_completed",
+   "utc_time": "2026-11-04T02:00:00.000Z",
+   "source": "weblog",
+   "run_id": "id-run-c",
+   "sample_id": "s5",
+   "process": "cmgd:ALIGN",
+   "received_at": "2026-11-04T02:00:00.120Z",
+   "payload": {
+    "runId": "id-run-c",
+    "runName": "run-c",
+    "event": "process_completed",
+    "utcTime": "2026-11-04T02:00:00.000Z",
+    "trace": {
+     "task_id": 2,
+     "tag": "s5",
+     "process": "cmgd:ALIGN",
+     "status": "FAILED",
+     "hash": "02/abcdef",
+     "name": "cmgd:ALIGN (s5)",
+     "attempt": 1,
+     "exit": "137",
+     "error_action": "RETRY",
+     "cpus": 8,
+     "memory": "17179869184",
+     "time": 86400000,
+     "realtime": 60000,
+     "%cpu": 400.0,
+     "%mem": 1.5,
+     "peak_rss": "21474836480",
+     "read_bytes": 1073741824,
+     "write_bytes": 1073741824,
+     "rchar": 2147483648,
+     "wchar": 1073741824
+    }
+   }
+  },
+  {
+   "run_name": "run-a",
+   "event": "process_completed",
+   "utc_time": "2026-10-15T01:00:00.000Z",
+   "source": "weblog",
+   "run_id": "id-run-a",
+   "sample_id": "s6",
+   "process": "cmgd:FASTP",
+   "received_at": "2026-10-15T01:00:00.120Z",
+   "payload": {
+    "runId": "id-run-a",
+    "runName": "run-a",
+    "event": "process_completed",
+    "utcTime": "2026-10-15T01:00:00.000Z",
+    "trace": {
+     "task_id": 12,
+     "tag": "s6",
+     "process": "cmgd:FASTP",
+     "status": "FAILED",
+     "hash": "0c/abcdef",
+     "name": "cmgd:FASTP (s6)",
+     "attempt": 1,
+     "exit": "2",
+     "cpus": 8,
+     "memory": 17179869184,
+     "time": 86400000,
+     "realtime": 60000,
+     "%cpu": 400.0,
+     "%mem": 1.5,
+     "peak_rss": 4294967296,
+     "read_bytes": 1073741824,
+     "write_bytes": 1073741824,
+     "rchar": 2147483648,
+     "wchar": 1073741824
+    }
+   }
+  },
+  {
+   "run_name": "run-a",
+   "event": "run_heartbeat",
+   "utc_time": "2026-11-02T00:00:00.000Z",
+   "source": "run_event",
+   "run_id": "id-run-a",
+   "sample_id": null,
+   "process": null,
+   "received_at": "2026-11-02T00:00:00.120Z",
+   "payload": {
+    "type": "heartbeat"
+   }
+  }
+ ],
+ "requests": [
+  "/metrics/processes/summary?since=2026-11-01T00:00:00Z&until=2026-11-05T00:00:00Z&min_samples=1&limit=200",
+  "/metrics/processes/retries?since=2026-11-01T00:00:00Z&until=2026-11-05T00:00:00Z&min_samples=1&limit=500",
+  "/metrics/processes/resources-by-attempt?since=2026-11-01T00:00:00Z&until=2026-11-05T00:00:00Z&min_samples=1&limit=1000",
+  "/metrics/processes/failures?since=2026-11-01T00:00:00Z&until=2026-11-05T00:00:00Z&min_samples=1&limit=500",
+  "/metrics/processes/failures?since=2026-11-01T00:00:00Z&until=2026-11-05T00:00:00Z&min_samples=1&limit=500&workflow_version=2.2.1",
+  "/metrics/processes/failure-signatures?since=2026-11-01T00:00:00Z&until=2026-11-05T00:00:00Z&limit=1000",
+  "/metrics/processes/tasks?since=2026-11-01T00:00:00Z&until=2026-11-05T00:00:00Z&limit=500",
+  "/metrics/processes/timeline?since=2026-11-01T00:00:00Z&until=2026-11-05T00:00:00Z&bucket=hour",
+  "/metrics/processes/timeline?since=2026-11-01T00:00:00Z&until=2026-11-05T00:00:00Z&bucket=day",
+  "/cohorts/CohortX/failures?process=cmgd:FASTP&limit=1000",
+  "/cohorts/CohortX/failures?process=cmgd:FASTP&limit=1000&all_workflows=true"
+ ]
+}

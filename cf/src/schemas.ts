@@ -314,3 +314,182 @@ export const ExportManifest = z.object({
 });
 
 export const DatabaseHealth = z.object({ database: z.literal("ok"), alembic_revision: z.string() });
+
+// ------------------------------------------- historical tier (#446)
+// Field sets mirror the Pydantic models in src/nextflow_telemetry/models.py
+// (ProcessSummaryResponse … TasksResponse, ProcessTimelineResponse) and routers/cohorts.py.
+
+const int = z.number().int();
+const windowDays = int.nullable().describe("Effective window: 7 by default; null when window_hours, since or until was used");
+
+export const ProcessSummary = z.looseObject({
+  generated_at_utc: iso,
+  window_days: windowDays,
+  cards: z.looseObject({
+    process_completed_rows: int,
+    distinct_runs: int,
+    distinct_processes: int,
+    success_rows: int,
+    failure_rows: int,
+    failure_pct: z.number(),
+    retried_rows: int,
+    retry_pct: z.number(),
+    retry_success_pct: z.number(),
+    memory_efficiency_pct: z.number(),
+    latest_process_completed_utc: isoNull,
+  }),
+  event_mix: z.array(z.looseObject({ event: z.string(), rows: int })),
+  top_failures: z.array(
+    z.looseObject({ process: z.string(), total_completed: int, failed: int, failure_pct: z.number() }),
+  ),
+  top_retries: z.array(
+    z.looseObject({
+      process: z.string(),
+      total_completed: int,
+      retried: int,
+      retried_pct: z.number(),
+      retried_success: int,
+      retried_failed: int,
+    }),
+  ),
+  top_failure_exit_codes: z.array(z.looseObject({ exit_code: z.string(), failures: int })),
+});
+
+export const ProcessRetries = z.looseObject({
+  generated_at_utc: iso,
+  window_days: windowDays,
+  summary: z.looseObject({
+    process_completed_rows: int,
+    retried_rows: int,
+    retried_pct: z.number(),
+    retry_success_rows: int,
+    retry_failure_rows: int,
+    retry_success_pct: z.number(),
+  }),
+  by_attempt: z.array(z.looseObject({ attempt: int, rows: int, success: int, failed: int })),
+  by_process: z.array(
+    z.looseObject({
+      process: z.string(),
+      total_completed: int,
+      retried: int,
+      retried_pct: z.number(),
+      retried_success: int,
+      retried_failed: int,
+      max_attempt: int,
+    }),
+  ),
+});
+
+const num = z.number().nullable();
+
+export const ProcessResourcesByAttempt = z.looseObject({
+  generated_at_utc: iso,
+  window_days: windowDays,
+  rows: z.array(
+    z.looseObject({
+      process: z.string(),
+      attempt: int,
+      rows: int,
+      success: int,
+      failed: int,
+      avg_requested_cpus: num,
+      avg_requested_memory_gb: num,
+      avg_requested_time_min: num,
+      avg_pct_cpu: num,
+      p95_pct_cpu: num,
+      avg_cpu_efficiency_pct: num,
+      avg_pct_mem: num,
+      p95_pct_mem: num,
+      avg_memory_efficiency_pct: num,
+      avg_peak_rss_gb: num,
+      p95_peak_rss_gb: num,
+      avg_read_gb: num,
+      avg_write_gb: num,
+    }),
+  ),
+});
+
+export const ProcessFailures = z.looseObject({
+  generated_at_utc: iso,
+  window_days: windowDays,
+  rows: z.array(
+    z.looseObject({
+      process: z.string(),
+      total_completed: int,
+      success: int,
+      failed: int,
+      failure_pct: z.number(),
+      modal_failure_exit_code: z.string().nullable(),
+      modal_error_action: z.string().nullable(),
+    }),
+  ),
+});
+
+export const ProcessFailureSignatures = z.looseObject({
+  generated_at_utc: iso,
+  window_days: windowDays,
+  rows: z.array(
+    z.looseObject({ process: z.string(), exit_code: z.string(), error_action: z.string().nullable(), failures: int }),
+  ),
+});
+
+export const ProcessTasks = z.looseObject({
+  generated_at_utc: iso,
+  window_days: windowDays,
+  total: int.describe("Matching rows before pagination"),
+  limit: int,
+  offset: int,
+  rows: z.array(
+    z.looseObject({
+      telemetry_id: int.describe("Row position in this result's order; unique within the result, not a stored id"),
+      run_name: z.string(),
+      run_id: z.string().nullable(),
+      sample_id: z.string().nullable(),
+      workflow_id: z.string().nullable(),
+      workflow_version: z.string().nullable(),
+      utc_time: iso,
+      process: z.string(),
+      name: z.string().nullable(),
+      status: z.string(),
+      attempt: int,
+      task_hash: z.string().nullable(),
+      exit_code: z.string().nullable(),
+      error_action: z.string().nullable(),
+      realtime_ms: num,
+      requested_cpus: num,
+      requested_memory_gb: num,
+      pct_cpu: num,
+      pct_mem: num,
+      peak_rss_gb: num,
+      read_gb: num,
+      write_gb: num,
+    }),
+  ),
+});
+
+export const ProcessTimeline = z.looseObject({
+  generated_at_utc: iso,
+  window_days: windowDays,
+  bucket: z.string(),
+  rows: z.array(
+    z.looseObject({ bucket_start: iso, total: int, success: int, failed: int, failure_pct: z.number() }),
+  ),
+});
+
+export const CohortFailures = z.looseObject({
+  collection_id: z.string(),
+  process: z.string(),
+  rows: z.array(
+    z.looseObject({
+      telemetry_id: int,
+      sample_id: z.string().nullable(),
+      run_name: z.string(),
+      utc_time: iso,
+      task_name: z.string().nullable(),
+      task_hash: z.string().nullable(),
+      status: z.string(),
+      exit_code: z.string().nullable(),
+      attempt: int,
+    }),
+  ),
+});

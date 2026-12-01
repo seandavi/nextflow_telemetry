@@ -44,11 +44,7 @@
     // var is also safe. Enable on a staging deploy with
     // `wrangler deploy --var ALLOW_RESET:true`. The test suite sets its own
     // ALLOW_RESET=true in vitest.config.ts.
-    "ALLOW_RESET": "false",
-    // Base of the catalog service's API (v1 mounts it at /api). The eight
-    // historical-tier routes proxy GETs there and answer 501 when it is unset
-    // or not answering (#211).
-    "CATALOG_URL": "https://nf-telemetry.cancerdatasci.org/api"
+    "ALLOW_RESET": "false"
   },
 
   // Staging Worker (#442): its own Durable Objects, R2 bucket and database. Wrangler
@@ -67,8 +63,7 @@
         "SUBMIT_BACKSTOP_HOURS": "168",
         "LIVENESS_MINUTES": "10",
         "CORS_ORIGINS": "https://cmgd.cancerdatasci.org,http://localhost:5173",
-        "ALLOW_RESET": "false",
-        "CATALOG_URL": "https://nf-telemetry.cancerdatasci.org/api"
+        "ALLOW_RESET": "false"
       }
     }
   }

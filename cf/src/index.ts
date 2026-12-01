@@ -16,6 +16,7 @@ import { cors } from "hono/cors";
 import { ControlDO } from "./control-do";
 import { ControlStore, ReadsetConflict, deadlinePolicy } from "./control-store";
 import { connect } from "./db";
+import { ProcessMetrics, QueryParamError, historyFilter, intParam, strParam } from "./process-metrics";
 import { RunDO } from "./run-do";
 import { SinkDO } from "./sink-do";
 import { control, sink, type Env } from "./types";
@@ -408,7 +409,23 @@ api.get("/cohorts/:id/summary", describeRoute({ summary: "Job status breakdown f
   return row ? c.json(row) : c.json({ detail: `Cohort '${c.req.param("id")}' not found.` }, 404);
 });
 
-api.get("/cohorts/:id/failures", describeRoute({ summary: "Historical tier: failed tasks for a (cohort, process), proxied to the catalog service; 501 when it is not configured or not answering", tags: ["cohorts"], responses: { "200": { description: "Proxied from CATALOG_URL" }, "501": { description: "Catalog not configured or not answering" } } }), (c) => historicalTier(c));
+api.get("/cohorts/:id/failures", describeRoute({ summary: "Failed tasks for a (cohort, process), newest first, from task_events", tags: ["cohorts"], responses: { "200": { description: "OK", content: { "application/json": { schema: resolver(S.CohortFailures) } } }, "404": { description: "Unknown cohort" }, "422": { description: "process is required, or a parameter is out of range" } } }), (c) =>
+  historical(
+    c,
+    (q) => ({
+      process: strParam(q, "process") ?? bad("process is required"),
+      workflowId: strParam(q, "workflow_id"),
+      workflowVersion: strParam(q, "workflow_version"),
+      allWorkflows: q.all_workflows === "true",
+      limit: intParam(q, "limit", 200, 1, 1000),
+    }),
+    async (m, opts) => {
+      const id = c.req.param("id");
+      const rows = await m.cohortFailures(id, opts);
+      return rows ? { collection_id: id, process: opts.process, rows } : c.json({ detail: `Cohort '${id}' not found.` }, 404);
+    },
+  ),
+);
 
 // ====================================================================
 // metrics
@@ -418,11 +435,77 @@ api.get("/metrics/processes/running", describeRoute({ summary: "In-flight proces
   return c.json({ generated_at_utc: new Date().toISOString(), ...(await (await store(c)).runningProcesses()) });
 });
 
-// The analytical endpoints need per-task history, which lives as NDJSON on R2
-// and is queried by the catalog service. Explicit 501 beats a silently empty
-// response when it is not there — see cf/README.md "historical tier".
-for (const p of ["summary", "retries", "resources-by-attempt", "failures", "failure-signatures", "tasks", "timeline"]) {
-  api.get(`/metrics/processes/${p}`, describeRoute({ summary: `Historical tier (${p}): proxied to the catalog service; 501 when it is not configured or not answering`, tags: ["metrics"], responses: { "200": { description: "Proxied from CATALOG_URL" }, "501": { description: "Catalog not configured or not answering" } } }), (c) => historicalTier(c));
+const rankedFilter = (limitDefault: number, limitMax: number) => (q: Record<string, string>) => ({
+  minSamples: intParam(q, "min_samples", 5, 1),
+  limit: intParam(q, "limit", limitDefault, 1, limitMax),
+  f: historyFilter(q),
+});
+
+/** A historical route's responses: the schema on 200, plus the two query-parameter errors. */
+const historicalResponses = (schema: z.ZodType) => ({
+  "200": { description: "OK", content: { "application/json": { schema: resolver(schema) } } },
+  "400": { description: "window_days and window_hours were both given" },
+  "422": { description: "A parameter is malformed or out of range" },
+});
+
+api.get("/metrics/processes/summary", describeRoute({ summary: "Process execution summary: KPI cards and ranked failing and retried processes", tags: ["metrics"], responses: historicalResponses(S.ProcessSummary) }), (c) =>
+  historical(c, rankedFilter(10, 200), (m, p) => m.summary(p.f, p.minSamples, p.limit)));
+
+api.get("/metrics/processes/retries", describeRoute({ summary: "Retry statistics by process and attempt", tags: ["metrics"], responses: historicalResponses(S.ProcessRetries) }), (c) =>
+  historical(c, rankedFilter(50, 500), (m, p) => m.retries(p.f, p.minSamples, p.limit)));
+
+api.get("/metrics/processes/resources-by-attempt", describeRoute({ summary: "CPU, memory and I/O usage by process and attempt", tags: ["metrics"], responses: historicalResponses(S.ProcessResourcesByAttempt) }), (c) =>
+  historical(c, rankedFilter(100, 1000), (m, p) => m.resourcesByAttempt(p.f, p.minSamples, p.limit)));
+
+api.get("/metrics/processes/failures", describeRoute({ summary: "Failure rate by process", tags: ["metrics"], responses: historicalResponses(S.ProcessFailures) }), (c) =>
+  historical(c, rankedFilter(50, 500), (m, p) => m.failures(p.f, p.minSamples, p.limit)));
+
+api.get("/metrics/processes/failure-signatures", describeRoute({ summary: "Failure counts by process, exit code and error action", tags: ["metrics"], responses: historicalResponses(S.ProcessFailureSignatures) }), (c) =>
+  historical(c, (q) => ({ limit: intParam(q, "limit", 100, 1, 1000), f: historyFilter(q) }), (m, p) => m.failureSignatures(p.f, p.limit)));
+
+api.get("/metrics/processes/tasks", describeRoute({ summary: "Individual process_completed task browser, newest first", tags: ["metrics"], responses: historicalResponses(S.ProcessTasks) }), (c) =>
+  historical(
+    c,
+    (q) => ({
+      process: strParam(q, "process"),
+      status: strParam(q, "status"),
+      limit: intParam(q, "limit", 50, 1, 500),
+      offset: intParam(q, "offset", 0, 0),
+      f: historyFilter(q),
+    }),
+    (m, p) => m.tasks(p.f, p),
+  ));
+
+api.get("/metrics/processes/timeline", describeRoute({ summary: "Success and failure counts per hour, day or week", tags: ["metrics"], responses: historicalResponses(S.ProcessTimeline) }), (c) =>
+  historical(
+    c,
+    (q) => {
+      const bucket = strParam(q, "bucket") ?? "hour";
+      if (bucket !== "hour" && bucket !== "day" && bucket !== "week") bad("bucket must be 'hour', 'day', or 'week'");
+      return { bucket: bucket as "hour" | "day" | "week", process: strParam(q, "process"), f: historyFilter(q) };
+    },
+    (m, p) => m.timeline(p.f, p.bucket, p.process),
+  ));
+
+/** Parse with `parse` (a QueryParamError becomes a {detail} 400 or 422), then run `fn` on this request's pg client. */
+async function historical<P>(
+  c: Context<AppEnv>,
+  parse: (q: Record<string, string>) => P,
+  fn: (m: ProcessMetrics, p: P) => Promise<unknown>,
+): Promise<Response> {
+  let parsed: P;
+  try {
+    parsed = parse(c.req.query());
+  } catch (err) {
+    if (err instanceof QueryParamError) return c.json({ detail: err.message }, err.status);
+    throw err;
+  }
+  const out = await fn(new ProcessMetrics(await db(c)), parsed);
+  return out instanceof Response ? out : c.json(out);
+}
+
+function bad(message: string): never {
+  throw new QueryParamError(422, message);
 }
 
 // ====================================================================
@@ -679,42 +762,6 @@ function clamp(n: number, lo: number, hi: number): number {
 
 function notFoundWorkflow(c: any) {
   return c.json({ detail: `Workflow ${c.req.param("pk")} not found` }, 404);
-}
-
-/**
- * The historical tier is DuckDB over the R2 event archive in the catalog
- * service (ADR-0009, #211). Proxy the GET there when CATALOG_URL is set. Unset,
- * unreachable, 404 (catalog without these routes) or 5xx all answer the same
- * 501 as before, so nothing changes until the catalog serves them.
- */
-async function historicalTier(c: any) {
-  const base: string | undefined = c.env.CATALOG_URL;
-  if (base) {
-    const { pathname, search } = new URL(c.req.url);
-    const target = base.replace(/\/$/, "") + pathname.replace(/^\/api(?=\/)/, "") + search;
-    try {
-      const res = await fetch(target, {
-        headers: { accept: "application/json" },
-        signal: AbortSignal.timeout(30_000),
-      });
-      if (res.status !== 404 && res.status < 500) {
-        return new Response(res.body, {
-          status: res.status,
-          headers: { "content-type": res.headers.get("content-type") ?? "application/json" },
-        });
-      }
-    } catch {
-      /* unreachable or timed out: fall through to 501 */
-    }
-  }
-  return c.json(
-    {
-      detail:
-        "Historical metrics are served by the catalog service from the telemetry " +
-        "event archive on R2, which is not reachable from here. See cf/README.md.",
-    },
-    501,
-  );
 }
 
 /** Nextflow's own short form: two-char dir + six hex chars. */

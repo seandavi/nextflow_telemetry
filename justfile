@@ -170,7 +170,7 @@ worker-db:
 # clock, `just contract http://127.0.0.1:8787 contract-token ""` (just has no named recipe arguments).
 v2-local: worker-db
 	cd cf && npx wrangler dev --ip 127.0.0.1 --port 8787 \
-	  --var CLAIM_TTL_MINUTES:0.1 --var LIVENESS_MINUTES:0.1 --var CATALOG_URL: --var API_TOKEN:contract-token
+	  --var CLAIM_TTL_MINUTES:0.1 --var LIVENESS_MINUTES:0.1 --var API_TOKEN:contract-token
 
 # Postgres control plane for the contract suite (#373): a throwaway postgres:16 on
 # 127.0.0.1:55432, migrated to head, then the API on :8000. Same env as the CI pg-local job.
