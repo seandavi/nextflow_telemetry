@@ -62,14 +62,6 @@ jobs:
         with:
           secrets: |-
             url:cdsci-infra/${{ inputs.target == 'production' && 'cdsci-nf-telemetry-database-url' || 'cdsci-nf-telemetry-staging-database-url' }}
-      - id: r2
-        if: inputs.task != 'migrate'
-        uses: google-github-actions/get-secretmanager-secrets@v3
-        with:
-          secrets: |-
-            account_id:cdsci-infra/cdsci-r2-account-id
-            access_key_id:cdsci-infra/cdsci-r2-access-key-id
-            secret_access_key:cdsci-infra/cdsci-r2-secret-access-key
       - uses: astral-sh/setup-uv@v10.3.3
       - run: uv sync --frozen
       - name: alembic upgrade head
@@ -82,22 +74,15 @@ jobs:
           uv run --frozen alembic -n planetscale upgrade head
           uv run --frozen alembic -n planetscale current
       - name: fetch export
+        # staging-integration only: from the private transfer bucket, not R2 (no R2 grant yet).
         if: inputs.task == 'v2-import'
         timeout-minutes: 10
         env:
           EXPORT_ID: ${{ inputs.export_id }}
-          AWS_ACCESS_KEY_ID: ${{ steps.r2.outputs.access_key_id }}
-          AWS_SECRET_ACCESS_KEY: ${{ steps.r2.outputs.secret_access_key }}
-          R2_ACCOUNT_ID: ${{ steps.r2.outputs.account_id }}
-          AWS_DEFAULT_REGION: auto
-          # The settings Cloudflare documents for aws-cli 2.23 and later.
-          AWS_REQUEST_CHECKSUM_CALCULATION: when_required
-          AWS_RESPONSE_CHECKSUM_VALIDATION: when_required
         run: |
           [[ "$EXPORT_ID" =~ ^[0-9]{8}T[0-9]{9}Z$ ]] || { echo "export_id must look like 20261201T120000000Z" >&2; exit 2; }
-          aws --version
-          aws s3 cp --recursive --only-show-errors --endpoint-url "https://$R2_ACCOUNT_ID.r2.cloudflarestorage.com" \
-            "s3://nf-telemetry/exports/$EXPORT_ID/" "$RUNNER_TEMP/export/"
+          mkdir -p "$RUNNER_TEMP/export"
+          gcloud storage cp "gs://cdsci-nf-telemetry-ops/export-$EXPORT_ID.tgz" - | tar -xz -C "$RUNNER_TEMP/export"
           test -f "$RUNNER_TEMP/export/manifest.json"
       - name: v2 import
         if: inputs.task == 'v2-import'
@@ -113,19 +98,12 @@ jobs:
           if [ "$REPLACE" = true ]; then args+=(--replace); fi
           uv run --frozen python -m nextflow_telemetry.v2_import "$RUNNER_TEMP/export" "${args[@]}"
       - name: fetch events
+        # staging-integration only: from the private transfer bucket, not R2 (no R2 grant yet).
         if: inputs.task == 'history-backfill'
-        timeout-minutes: 90
-        env:
-          AWS_ACCESS_KEY_ID: ${{ steps.r2.outputs.access_key_id }}
-          AWS_SECRET_ACCESS_KEY: ${{ steps.r2.outputs.secret_access_key }}
-          R2_ACCOUNT_ID: ${{ steps.r2.outputs.account_id }}
-          AWS_DEFAULT_REGION: auto
-          AWS_REQUEST_CHECKSUM_CALCULATION: when_required
-          AWS_RESPONSE_CHECKSUM_VALIDATION: when_required
+        timeout-minutes: 30
         run: |
-          aws --version
-          aws s3 sync --only-show-errors --endpoint-url "https://$R2_ACCOUNT_ID.r2.cloudflarestorage.com" \
-            s3://nf-telemetry/telemetry/events/ "$RUNNER_TEMP/events/telemetry/events/"
+          mkdir -p "$RUNNER_TEMP/events"
+          gcloud storage cp gs://cdsci-nf-telemetry-ops/events.tar - | tar -x -C "$RUNNER_TEMP/events"
           echo "objects: $(find "$RUNNER_TEMP/events" -name '*.ndjson.gz' | wc -l)"
       - name: history backfill
         if: inputs.task == 'history-backfill'
