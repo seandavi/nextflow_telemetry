@@ -697,7 +697,7 @@ Implement stage, local only:
 just worker-db
 cd cf && npm ci && npm run typecheck && npm test && cd ..
 just v2-local &      # in another terminal
-just contract fast_clock=
+just contract http://127.0.0.1:8787 contract-token ""
 uv run pytest && uv run mypy src/nextflow_telemetry
 d=$(mktemp -d) && (cd cf && npx wrangler deploy --dry-run --outdir "$d" && npx wrangler deploy --dry-run --env staging --outdir "$d")
 uvx --from actionlint-py actionlint .github/workflows/contract.yml
@@ -707,7 +707,7 @@ The Python `pg-local` contract job proves that the `contract/test_lifecycle.py` 
 holds against the Python backend:
 ```bash
 just pg-local          # in another terminal
-just contract url=http://127.0.0.1:8000
+just contract http://127.0.0.1:8000
 ```
 
 This needs 55432 to be free. On onclappc02 it isn't, so rely on CI for this one.
