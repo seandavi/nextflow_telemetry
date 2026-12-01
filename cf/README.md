@@ -220,7 +220,7 @@ no-op on an already-closed run.
 | `/admin/export` | full, reads the frozen `ControlDO`/`SinkDO` (the M8 `v2_import` source) |
 | `/admin/archive-retired` | full: archives retired versions' jobs to `archive/jobs/<pk>/` (also the `0 6 * * *` Cron Trigger) |
 | `/dispatch/requeue-expired`, `/admin/expire-stale-runs`, `/admin/heartbeat-watchdog` | **deprecated no-ops** — expiry is the `* * * * *` Cron Trigger. v1-shaped success bodies + `Deprecation: true`. |
-| `/metrics/processes/{summary,retries,resources-by-attempt,failures,failure-signatures,tasks,timeline}`, `/cohorts/{id}/failures` | **proxied** to the catalog service when `CATALOG_URL` is set, else **501** — historical tier, see below |
+| `/metrics/processes/{summary,retries,resources-by-attempt,failures,failure-signatures,tasks,timeline}`, `/cohorts/{id}/failures` | full (SQL over `task_events`, `src/process-metrics.ts`) — historical tier, see below |
 | `/curated*`, `/auth/*` | **not built** — see below |
 
 Writes answer 503 while `API_TOKEN` is unset (`/telemetry`, `/runs/{run}/event`, `/task-logs`
@@ -229,15 +229,13 @@ and GETs stay open). Event routes keep the raw run-level `started`/`completed` e
 
 ### Historical tier
 
-The seven analytical endpoints and the cohort failure drill-down all read
-per-task history, which is now NDJSON on R2 rather than a Postgres table. The
-catalog service (the Python app, ADR-0009) answers them with DuckDB over the
-`telemetry/events/` prefix, in v1's response shapes (`src/nextflow_telemetry/models.py`);
-see `services/event_archive.py`. The Worker proxies these GETs, path and query
-string, to the `CATALOG_URL` var (the catalog's API base, e.g.
-`https://nf-telemetry.cancerdatasci.org/api`). While the var is unset, or the
-catalog is unreachable or answers 404 or 5xx, the routes return 501 rather than
-an empty result, so a broken dashboard panel is unambiguous.
+The seven analytical endpoints and the cohort failure drill-down are SQL over `task_events` joined
+to `runs` (`src/process-metrics.ts`, ported from the Python `services/process_metrics.py`), in v1's
+response shapes. They differ from the DuckDB original in five places, all listed in
+`docs/specs/446-pg-hyperdrive-historical-metrics-as-sql.md` (Departures 1–3 and 5): `event_mix` counts
+five event types, `telemetry_id` is a row position, ranked lists have deterministic tie-breaks, and 4xx
+bodies are `{"detail": …}`. History from before the cutover comes from the one-time backfill of the R2
+event log (`python -m nextflow_telemetry.history_backfill`, ADR-0014 §5).
 
 The curated endpoints and Google OAuth still need v1. `submit-study`, `submission`,
 `add-samples` (bulk) and `requeue-dlq` are served here, as is everything the dispatch

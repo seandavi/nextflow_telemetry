@@ -51,7 +51,7 @@ def baseline_url(db_asyncpg_url: str) -> str:
 def test_baseline_tables(baseline_url: str) -> None:
     async def check(con: AsyncConnection) -> None:
         assert await _table_names(con) == BASELINE_TABLES
-        assert await _all(con, "select version_num from alembic_version") == [("7f3c2a10",)]
+        assert await _all(con, "select version_num from alembic_version") == [("c2d9e4f1",)]
 
     _with_connection(baseline_url, check)
 
@@ -137,6 +137,23 @@ def test_task_events_storage(baseline_url: str) -> None:
         assert pk["constrained_columns"] == ["run_name", "task_id", "event"]
 
     _with_connection(baseline_url, check)
+
+
+def test_task_events_utc_time_index(db_asyncpg_url: str) -> None:
+    url = _scratch_db(db_asyncpg_url, "nf_ps_utc_time_index")
+    query = """select 1 from pg_indexes
+                where tablename = 'task_events' and indexname = 'ix_task_events_utc_time'"""
+    _alembic(url, "upgrade", "head")
+
+    async def present(con: AsyncConnection) -> None:
+        assert await _all(con, query)
+
+    async def absent(con: AsyncConnection) -> None:
+        assert not await _all(con, query)
+
+    _with_connection(url, present)
+    _alembic(url, "downgrade", "7f3c2a10")
+    _with_connection(url, absent)
 
 
 def _task_event(event: str) -> dict:
