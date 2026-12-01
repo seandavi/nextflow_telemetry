@@ -20,8 +20,6 @@ export interface Env {
   ALLOW_RESET?: string;
   /** Catalog service API base (e.g. https://host/api); the historical tier proxies there. */
   CATALOG_URL?: string;
-  /** "sink-only" after cutover (ADR-0013, M8): the event routes only archive. Anything else is full mode. */
-  MODE?: string;
 }
 
 /**
@@ -36,9 +34,7 @@ type Async<T> = {
   [K in keyof T]: T[K] extends (...a: infer A) => infer R ? (...a: A) => Promise<Awaited<R>> : never;
 };
 
-/** There is one ControlDO and one SinkDO; RunDO is keyed by run_name. */
+/** There is one ControlDO and one SinkDO; both are frozen and only /admin/export reads them (ADR-0014). */
 export const control = (env: Env) =>
   env.CONTROL.get(env.CONTROL.idFromName("v1")) as unknown as Async<ControlDO>;
 export const sink = (env: Env) => env.SINK.get(env.SINK.idFromName("v1")) as unknown as Async<SinkDO>;
-export const runDo = (env: Env, runName: string) =>
-  env.RUN.get(env.RUN.idFromName(runName)) as unknown as Async<RunDO>;

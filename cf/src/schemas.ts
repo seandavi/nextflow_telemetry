@@ -72,7 +72,7 @@ export const RunEvent = z.looseObject({
 
 export const DaemonHeartbeatRequest = z.looseObject({
   agent_id: z.string(),
-  hostname: z.string().optional(),
+  hostname: z.string(),
   workflow_id: z.string().nullish(),
   profile: z.string().nullish(),
   nf_client_version: z.string().nullish(),
@@ -81,7 +81,7 @@ export const DaemonHeartbeatRequest = z.looseObject({
   batch_size: z.number().int().nullish(),
   max_concurrent_runs: z.number().int().nullish(),
   active_runs: z.number().int().nullish(),
-  status: z.string().nullish(),
+  status: z.enum(["idle", "running", "stopped"]).nullish(),
 });
 
 export const CloseRunRequest = z.object({ run_name: z.string() });
@@ -226,7 +226,7 @@ export const RunDetail = Run.extend({
   job_status_counts: z.record(z.string(), z.number().int()),
   nextflow_log_available: z.boolean(),
   wrapper_output_log_available: z.boolean(),
-  task_status_counts: z.record(z.string(), z.number().int()).describe("Per-run task outcomes from run_task_counts"),
+  task_status_counts: z.record(z.string(), z.number().int()).describe("Per-run task outcomes from task_events (each task event counted once)"),
   failed_tasks: z.array(
     z.looseObject({
       process: z.string(),
@@ -274,11 +274,10 @@ export const Daemon = z.looseObject({
 export const Stats = z.object({
   samples: z.number().int(),
   workflows: z.number().int(),
-  jobs_by_status: z.record(z.string(), z.number().int()).describe("From job_counts (trigger-maintained)"),
+  jobs_by_status: z.record(z.string(), z.number().int()).describe("Job counts by status"),
   jobs_by_status_active: z.record(z.string(), z.number().int()),
   runs_by_status: z.record(z.string(), z.number().int()),
   dead_letter_unresolved: z.number().int(),
-  storage: z.object({ bytes: z.number(), pct_of_limit: z.number() }),
 });
 
 export const RunningProcesses = z.looseObject({

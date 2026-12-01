@@ -3,7 +3,7 @@
   "name": "nf-telemetry",
   "main": "src/index.ts",
   "compatibility_date": "2024-12-30",
-  // Required by @cloudflare/vitest-pool-workers; nothing in src/ needs Node.
+  // nodejs_compat: `pg` and vitest-pool-workers need it.
   "compatibility_flags": ["nodejs_compat"],
   "account_id": "55bf7202fe14474e57a300f56a652f64",
   "observability": { "enabled": true },
@@ -22,15 +22,12 @@
   "r2_buckets": [{ "binding": "STORE", "bucket_name": "nf-telemetry" }],
 
   // PlanetScale Postgres through Hyperdrive (ADR-0014, #442). localConnectionString is
-  // the `just pg-local` database, used only by `wrangler dev` and vitest.
+  // `just worker-db`'s nf_telemetry database, used only by `wrangler dev`.
   "hyperdrive": [{
     "binding": "HYPERDRIVE",
     "id": "e11b1e02e91a4d8d83c7af983859db3c",
-    "localConnectionString": "postgresql://postgres:postgres@127.0.0.1:55432/postgres"
+    "localConnectionString": "postgresql://postgres:postgres@127.0.0.1:55433/nf_telemetry"
   }],
-
-  // Daily ControlDO snapshot to R2 (disaster recovery, spec §10).
-  "triggers": { "crons": ["0 6 * * *"] },
 
   "vars": {
     // Claim not confirmed submitted within this window -> jobs return to pending.
@@ -42,7 +39,7 @@
     "LIVENESS_MINUTES": "10",
     // Comma-separated browser origins allowed by CORS: the dashboard and Vite dev.
     "CORS_ORIGINS": "https://cmgd.cancerdatasci.org,http://localhost:5173",
-    // POST /admin/reset empties every Durable Object and the R2 prefixes. Off in
+    // POST /admin/reset truncates the control tables and the R2 prefixes. Off in
     // production; the route fails closed on any value but "true", so removing the
     // var is also safe. Enable on a staging deploy with
     // `wrangler deploy --var ALLOW_RESET:true`. The test suite sets its own
@@ -51,11 +48,7 @@
     // Base of the catalog service's API (v1 mounts it at /api). The eight
     // historical-tier routes proxy GETs there and answer 501 when it is unset
     // or not answering (#211).
-    "CATALOG_URL": "https://nf-telemetry.cancerdatasci.org/api",
-    // "full": the event routes drive ControlDO and RunDO as well as archiving. Set
-    // "sink-only" at cutover (M8): they then only archive to R2, and the Postgres
-    // ingester applies the events.
-    "MODE": "full"
+    "CATALOG_URL": "https://nf-telemetry.cancerdatasci.org/api"
   },
 
   // Staging Worker (#442): its own Durable Objects, R2 bucket and database. Wrangler
@@ -75,12 +68,11 @@
         "LIVENESS_MINUTES": "10",
         "CORS_ORIGINS": "https://cmgd.cancerdatasci.org,http://localhost:5173",
         "ALLOW_RESET": "false",
-        "CATALOG_URL": "https://nf-telemetry.cancerdatasci.org/api",
-        "MODE": "full"
+        "CATALOG_URL": "https://nf-telemetry.cancerdatasci.org/api"
       }
     }
   }
-  // Secrets (wrangler secret put): API_TOKEN — when set, bearer auth is
-  // enforced on every mutating route except /telemetry (Nextflow's weblog
-  // reporter cannot send auth headers).
+  // Secrets (wrangler secret put): API_TOKEN — bearer auth on every mutating route
+  // except /telemetry, /runs/{run}/event and /task-logs (the reporters cannot send
+  // auth headers). Unset, those writes answer 503.
 }

@@ -18,7 +18,8 @@
  * the claim path already scopes every query to one workflow version.
  */
 import { DurableObject } from "cloudflare:workers";
-import { readsetIdForRuns } from "./readset";
+import { normalizeRuns, readsetIdForRuns } from "./readset";
+import { classifyRun } from "./control-store";
 import { SCHEMA } from "./schema";
 import type { Env } from "./types";
 import { gzip, ndjson, serialized, uuidv7 } from "./util";
@@ -144,7 +145,7 @@ export class ControlDO extends DurableObject<Env> {
   }): Promise<Row> {
     // Canonical form: sorted + deduplicated SRR set, matching v1's
     // parse_srrs/normalisation so sample identity stays content-addressed.
-    const acc = normalizeSrrs(req.ncbi_accession);
+    const acc = normalizeRuns(req.ncbi_accession);
     // The only await, before any SQL: the writes below stay one atomic block.
     const readsetId = await readsetIdForRuns(acc);
     const now = iso();
@@ -1306,11 +1307,6 @@ function hydrateWorkflow(row: Row): Row {
   return { ...row, params: safeJson(row.params), collections: row.collections ? JSON.parse(row.collections) : null };
 }
 
-/** Sorted, deduplicated, ';'-joined — v1's canonical SRR form. */
-function normalizeSrrs(acc: string): string {
-  return [...new Set(acc.split(/[;,\s]+/).map((s) => s.trim()).filter(Boolean))].sort().join(";");
-}
-
 const DAEMON_ACTIVE_MS = 2 * 60_000;
 // status is whatever the daemon last reported ("running"/"idle"); a daemon that
 // died never reports again, so past the threshold it reads "stale".
@@ -1319,26 +1315,4 @@ function withActive(row: Row): Row {
   return { ...row, is_active, status: is_active ? row.status : "stale" };
 }
 
-const RUN_STALE_MS = 15 * 60_000;
 const RUN_FAILED_TASKS_MAX = 200;
-
-/**
- * Derived run state. Ported verbatim from v1 routers/runs.py `_classify_run`
- * — the two shapes worth naming are a driver that exited non-zero
- * (`wrapper-failed`) and a run that ended without ever uploading its
- * .nextflow.log (`ended-no-log`, the signature of a hard-killed allocation).
- */
-export function classifyRun(row: Row): string {
-  const wec = row.wrapper_exit_code;
-  if (wec != null && wec !== 0) return "wrapper-failed";
-  if (["claimed", "submitted", "running"].includes(row.status as string)) {
-    // No wrapper heartbeat yet: the batch is waiting in the scheduler queue,
-    // which can take days. The submit backstop alarm closes it if it never starts.
-    if (row.status !== "running" && row.last_heartbeat_at == null) return "queued";
-    const hb = row.last_heartbeat_at ?? row.submitted_at ?? row.claimed_at;
-    if (hb && Date.now() - Date.parse(hb as string) > RUN_STALE_MS) return "stalled";
-    return "active";
-  }
-  if (row.nextflow_log_uploaded_at == null) return "ended-no-log";
-  return (row.status as string) ?? "unknown";
-}
