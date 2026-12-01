@@ -58,6 +58,9 @@
   // doesn't inherit vars, durable_objects, r2_buckets or hyperdrive, so they repeat here.
   "env": {
     "staging": {
+      // staging-integration only: staging holds a frozen snapshot of production (no daemons
+      // heartbeat to it), so the deadline sweep would expire every imported run. Crons off.
+      "triggers": { "crons": [] },
       "durable_objects": { "bindings": [
         { "name": "CONTROL", "class_name": "ControlDO" },
         { "name": "RUN", "class_name": "RunDO" },
