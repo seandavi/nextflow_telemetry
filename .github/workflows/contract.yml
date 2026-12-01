@@ -9,6 +9,14 @@ jobs:
   v2-local:
     runs-on: ubuntu-latest
     timeout-minutes: 20
+    services:
+      postgres:
+        image: postgres:16-alpine
+        env:
+          POSTGRES_PASSWORD: postgres
+        ports: ["55433:5432"]
+        options: >-
+          --health-cmd "pg_isready -U postgres" --health-interval 2s --health-timeout 5s --health-retries 30
     env:
       WRANGLER_SEND_METRICS: "false"
     steps:
@@ -22,6 +30,14 @@ jobs:
         working-directory: cf
       - uses: astral-sh/setup-uv@v10.3.3
       - run: uv sync --group dev --frozen
+      - name: Databases for the Worker (nf_telemetry for wrangler dev, nf_cf_test for vitest)
+        run: |
+          for db in nf_telemetry nf_cf_test; do
+            docker exec ${{ job.services.postgres.id }} createdb -U postgres $db
+            SQLALCHEMY_URI=postgresql://postgres:postgres@127.0.0.1:55433/$db uv run alembic -n planetscale upgrade head
+          done
+      - run: npm test
+        working-directory: cf
       - name: Start local v2 (flags match `just v2-local`)
         working-directory: cf
         run: |
@@ -35,7 +51,7 @@ jobs:
           CONTRACT_BASE_URL: http://127.0.0.1:8787
           CONTRACT_TOKEN: contract-token
           CONTRACT_ALLOW_WRITES: "1"
-          CONTRACT_FAST_CLOCK_SECONDS: "20"
+          # #444 restores CONTRACT_FAST_CLOCK_SECONDS once the cron sweep exists
         run: uv run pytest contract -v
       - if: failure()
         run: cat "$RUNNER_TEMP/wrangler.log"
