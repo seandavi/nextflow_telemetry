@@ -14,7 +14,7 @@ import type { Client } from "pg";
 import { pgFloat, pgInt, pgJson, pgText, pgTime, tx } from "./db";
 import { canonicalJson, normalizeRuns, readsetIdForRuns } from "./readset";
 import type { Env } from "./types";
-import { uuidv7 } from "./util";
+import { gzip, ndjson, uuidv7 } from "./util";
 
 export type Row = Record<string, any>;
 
@@ -23,6 +23,13 @@ const RUN_TERMINAL = ["completed", "failed", "expired"];
 /** Job states that are "in flight under a run" and therefore sweepable. */
 const JOB_INFLIGHT = ["claimed", "submitted", "running"];
 const SWEEP_REASON_DEFAULT = "run completed without MARK_COMPLETE";
+const CLAIM_EXPIRED_REASON = "claim expired without submitted confirmation";
+const BACKSTOP_REASON = "no wrapper activity within submit backstop";
+const LIVENESS_REASON = "presumed dead: heartbeats stopped";
+/** Runs one sweep takes at most; the rest wait for the next minute. */
+const SWEEP_RUNS_MAX = 500;
+/** Jobs per archive object, as v2. */
+export const ARCHIVE_CHUNK = 5_000;
 const RUN_FAILED_TASKS_MAX = 200;
 const DAEMON_ACTIVE_SECONDS = 120;
 const DAEMON_PRUNE_DAYS = 7;
@@ -105,6 +112,21 @@ export function deadlinePolicy(env: Env): DeadlinePolicy {
     submitBackstopSeconds: n(env.SUBMIT_BACKSTOP_HOURS, 48) * 3600,
     livenessSeconds: n(env.LIVENESS_MINUTES, 10) * 60,
   };
+}
+
+export interface SweepResult {
+  skipped: boolean; // another sweep holds the deadline_sweep row
+  gap_seconds: number | null; // since the previous sweep; null on the first
+  shifted: number; // runs whose deadlines the outage grace pushed out
+  expired_claims: number;
+  backstop_failures: number;
+  liveness_failures: number;
+  errors: number; // runs whose transition threw; they keep their deadline
+}
+
+export interface ArchiveResult {
+  workflows_archived: number;
+  jobs_archived: number;
 }
 
 /** A registration that names a run already owned by another readset (the readset_runs primary key). */
@@ -619,6 +641,155 @@ export class ControlStore {
         [workflowPk],
       );
     });
+  }
+
+  // ==================================================================
+  // Deadline sweep and retired-job archive (Python deadlines.py, retired_archive.py; #444)
+  // ==================================================================
+
+  /**
+   * Expire the due claim, submit and liveness deadlines (Cron Trigger, every minute). Runs its
+   * own transactions: a short tick (grace shift, `last_swept_at`, the due runs), then one
+   * transaction per due run, so no transaction is long under Hyperdrive's pooling.
+   */
+  async sweepDeadlines(limit: number = SWEEP_RUNS_MAX): Promise<SweepResult> {
+    const result: SweepResult = {
+      skipped: false,
+      gap_seconds: null,
+      shifted: 0,
+      expired_claims: 0,
+      backstop_failures: 0,
+      liveness_failures: 0,
+      errors: 0,
+    };
+    const due = await tx(this.db, async () => {
+      await this.db.query(`insert into deadline_sweep (id) values (1) on conflict (id) do nothing`);
+      const gap = await this.first(
+        `select extract(epoch from now() - last_swept_at)::float8 as gap_seconds,
+                coalesce(now() - last_swept_at > make_interval(secs => $1::float8), false) as outage
+           from deadline_sweep where id = 1 for update skip locked`,
+        [this.policy.livenessSeconds],
+      );
+      if (!gap) return null;
+      result.gap_seconds = gap.gap_seconds;
+      if (gap.outage) {
+        // The grace: every open run keeps exactly the time it had left at the previous sweep.
+        result.shifted = await this.count(
+          `update runs r
+              set claim_expires_at  = r.claim_expires_at  + (now() - d.last_swept_at),
+                  submit_deadline   = r.submit_deadline   + (now() - d.last_swept_at),
+                  liveness_deadline = r.liveness_deadline + (now() - d.last_swept_at)
+             from deadline_sweep d
+            where d.id = 1 and num_nonnulls(r.claim_expires_at, r.submit_deadline, r.liveness_deadline) > 0`,
+        );
+      }
+      await this.db.query(`update deadline_sweep set last_swept_at = now() where id = 1`);
+      return this.rows(
+        `select run_name from runs
+          where claim_expires_at <= now() or submit_deadline <= now() or liveness_deadline <= now()
+          order by run_name limit $1`,
+        [limit],
+      );
+    });
+    if (due === null) return { ...result, skipped: true };
+
+    for (const { run_name: runName } of due) {
+      try {
+        await tx(this.db, async () => {
+          const d = await this.first(
+            `select claim_expires_at <= now() as claim_due, submit_deadline <= now() as submit_due,
+                    liveness_deadline <= now() as liveness_due
+               from runs
+              where run_name = $1
+                and (claim_expires_at <= now() or submit_deadline <= now() or liveness_deadline <= now())
+              for update skip locked`,
+            [runName],
+          );
+          // Locked elsewhere, or a heartbeat moved the deadline since the tick: the next sweep sees it again.
+          if (!d) return;
+          // ck_runs_one_deadline: at most one deadline is set, so exactly one is due.
+          if (d.claim_due) {
+            await this.expireClaim(runName);
+            result.expired_claims += 1;
+          } else if (d.submit_due) {
+            await this.close(runName, "failed", BACKSTOP_REASON);
+            result.backstop_failures += 1;
+          } else {
+            await this.close(runName, "failed", LIVENESS_REASON);
+            result.liveness_failures += 1;
+          }
+          // Disarm, so a no-op transition can't leave the row due on every sweep.
+          await this.db.query(
+            `update runs set claim_expires_at = null, submit_deadline = null, liveness_deadline = null where run_name = $1`,
+            [runName],
+          );
+        });
+      } catch (err) {
+        console.error("deadline.sweep.transition_failed", runName, err);
+        result.errors += 1;
+      }
+    }
+    return result;
+  }
+
+  /** claimed -> expired, its jobs back to pending without using a retry. False when the run isn't `claimed`. */
+  private async expireClaim(runName: string): Promise<boolean> {
+    const n = await this.count(
+      `update runs set status = 'expired', completed_at = now(), slurm_reason = $2,
+              claim_expires_at = null, submit_deadline = null, liveness_deadline = null
+        where run_name = $1 and status = 'claimed'`,
+      [runName, CLAIM_EXPIRED_REASON],
+    );
+    if (!n) return false;
+    await this.db.query(`update jobs set status = 'pending', run_name = null where run_name = $1 and status = 'claimed'`, [runName]);
+    return true;
+  }
+
+  /**
+   * Write each retired version's jobs and their dead letters to R2 as gzipped NDJSON, then
+   * delete them, `chunk` jobs at a time. R2 first: a failed put rolls the chunk back. A
+   * version with a job in flight waits for the next run. `workflowPk` null means every retired version.
+   */
+  async archiveRetiredJobs(
+    bucket: Pick<R2Bucket, "put">,
+    workflowPk: number | null,
+    chunk: number = ARCHIVE_CHUNK,
+  ): Promise<ArchiveResult> {
+    const result: ArchiveResult = { workflows_archived: 0, jobs_archived: 0 };
+    const targets = await this.rows(
+      `select id from workflows where status = 'retired' and ($1::int is null or id = $1) order by id`,
+      [workflowPk],
+    );
+    for (const { id: pk } of targets) {
+      let n = 0;
+      for (;;) {
+        const archived = await tx(this.db, async () => {
+          // The lock makes a concurrent status change wait for the chunk; no row means re-activated.
+          if (!(await this.first(`select id from workflows where id = $1 and status = 'retired' for update`, [pk]))) return 0;
+          const busy = await this.first(
+            `select exists(select 1 from jobs where workflow_pk = $1 and status = any($2::text[])) as busy`,
+            [pk, JOB_INFLIGHT],
+          );
+          if (busy!.busy) return 0;
+          const jobs = await this.rows(`select * from jobs where workflow_pk = $1 order by id limit $2 for update`, [pk, chunk]);
+          if (!jobs.length) return 0;
+          const ids = jobs.map((j) => j.id);
+          const deadLetters = await this.rows(`select * from dead_letter where job_id = any($1::int[])`, [ids]);
+          const key = `archive/jobs/${pk}/${new Date().toISOString().replace(/[:.]/g, "")}-${n}.ndjson.gz`;
+          await bucket.put(key, await gzip(ndjson([...jobs, ...deadLetters])));
+          await this.db.query(`delete from dead_letter where job_id = any($1::int[])`, [ids]);
+          await this.db.query(`delete from jobs where id = any($1::int[])`, [ids]);
+          return jobs.length;
+        });
+        if (!archived) break;
+        n += archived;
+      }
+      if (n > 0) {
+        result.workflows_archived += 1;
+        result.jobs_archived += n;
+      }
+    }
+    return result;
   }
 
   // ---- private transition helpers: they run inside the caller's transaction ----
