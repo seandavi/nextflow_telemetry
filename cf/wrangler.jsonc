@@ -29,6 +29,13 @@
     "localConnectionString": "postgresql://postgres:postgres@127.0.0.1:55433/nf_telemetry"
   }],
 
+  // Cron Triggers (ADR-0014 §4, #444): the deadline sweep every minute, the retired-job archive
+  // daily at 06:00 UTC. env.staging inherits them. LIVENESS_MINUTES must stay at least 2 (twice
+  // the sweep interval), or every sweep's own gap trips the outage grace and nothing expires.
+  // `wrangler dev` never fires them; `just v2-local` runs it with --test-scheduled and a
+  // once-a-second ticker on /__scheduled.
+  "triggers": { "crons": ["* * * * *", "0 6 * * *"] },
+
   "vars": {
     // Claim not confirmed submitted within this window -> jobs return to pending.
     "CLAIM_TTL_MINUTES": "5",
