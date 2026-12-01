@@ -9,6 +9,7 @@
  * Mirrored by hand in contract/schemas.py (#372); change both.
  */
 import { z } from "zod";
+import { normalizeRuns } from "./readset";
 
 const iso = z.string().describe("ISO-8601 UTC timestamp");
 const isoNull = iso.nullable();
@@ -314,3 +315,96 @@ export const ExportManifest = z.object({
 });
 
 export const DatabaseHealth = z.object({ database: z.literal("ok"), alembic_revision: z.string() });
+
+// ---------------------------------------------------------------- bulk, submissions, dead letters (#445)
+
+export const BulkSampleRow = RegisterSampleRequest.extend({
+  sample_id: z.string().min(1),
+  ncbi_accession: z.string().min(1).refine((v) => normalizeRuns(v) !== "", "no accessions given"),
+});
+
+export const SubmissionRequest = z.object({
+  accession: z.string().min(1).describe("Study or BioProject accession (PRJ…, SRP…, ERP…, DRP…)"),
+  method: z.literal("ena_accession").default("ena_accession"),
+  dry_run: z.boolean().default(false).describe("Preview only: counts, no writes, empty submission_id"),
+});
+
+export const RequeueDeadLetterRequest = z.object({
+  workflow_pk: z.number().int().nullish(),
+  collection: z.string().nullish(),
+  job_ids: z.array(z.number().int()).nullish(),
+});
+
+export const BulkRegistered = z.object({
+  received: z.number().int(),
+  samples_inserted: z.number().int(),
+  samples_updated: z.number().int(),
+  collections_created: z.number().int(),
+  memberships_added: z.number().int(),
+  readset_runs_added: z.number().int(),
+});
+
+export const SubmissionReceipt = z.looseObject({
+  submission_id: z.string().describe("32 hex characters; empty on a dry run"),
+  collection_id: z.string(),
+  source: z.string(),
+  type: z.string(),
+  status: z.enum(["succeeded", "dry_run"]),
+  samples_found: z.number().int(),
+  samples_added: z.number().int(),
+  samples_existing: z.number().int(),
+  library_composition: z.record(z.string(), z.record(z.string(), z.number().int())).nullable(),
+  warnings: z.array(z.string()),
+  estimate: z
+    .looseObject({
+      samples: z.number().int(),
+      gbp: z.number(),
+      median_gbp: z.number(),
+      core_h: z.number().int(),
+      anvil_su: z.number().int(),
+      peak_scratch_gb_per_sample: z.number(),
+    })
+    .nullable(),
+});
+
+export const Submission = z.looseObject({
+  submission_id: z.string(),
+  method: z.string(),
+  accession: z.string().nullable(),
+  collection_id: z.string().nullable(),
+  source: z.string().nullable(),
+  type: z.string().nullable(),
+  submitted_by: z.string(),
+  status: z.enum(["succeeded", "failed"]),
+  samples_found: z.number().int().nullable(),
+  samples_added: z.number().int().nullable(),
+  samples_existing: z.number().int().nullable(),
+  error: z.string().nullable(),
+  created_at: iso,
+});
+
+export const DeadLetterItem = z.looseObject({
+  id: z.number().int(),
+  job_id: z.number().int(),
+  workflow_pk: z.number().int(),
+  workflow_id: z.string(),
+  workflow_version: z.string(),
+  sample_id: z.string(),
+  readset_id: z.string().nullable(),
+  collections: z.array(z.string()),
+  run_name: z.string().nullable(),
+  reason: z.string(),
+  created_at: iso,
+  resolved_at: isoNull,
+  job_status: JobStatus,
+  retry_count: z.number().int(),
+});
+
+export const DeadLetterList = z.object({
+  items: z.array(DeadLetterItem),
+  total: z.number().int(),
+  limit: z.number().int(),
+  offset: z.number().int(),
+});
+
+export const RequeuedDeadLetter = z.object({ requeued: z.number().int() });
