@@ -185,7 +185,8 @@ pg-local:
 	uv run alembic upgrade head && uv run uvicorn nextflow_telemetry.main:app --host 127.0.0.1 --port 8000
 
 # HTTP contract suite against a running target; defaults match `just v2-local`.
-# An empty fast_clock leaves the timer tier skipped. Both v2-local and pg-local fire deadlines within 20 s.
+# An empty fast_clock leaves the timer tier skipped; just has no named recipe arguments, so pass all three
+# positionally. pg-local fires deadlines within 20 s. v2-local fires none until #444: pass "" there.
 contract url="http://127.0.0.1:8787" token="contract-token" fast_clock="20":
 	CONTRACT_BASE_URL={{url}} CONTRACT_TOKEN={{token}} CONTRACT_ALLOW_WRITES=1 CONTRACT_FAST_CLOCK_SECONDS={{fast_clock}} \
 	  uv run pytest contract -v

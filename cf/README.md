@@ -9,7 +9,9 @@ which amends 0013). The routes run SQL (`pg`, one client per request) through `C
 (`src/control-store.ts`), the TypeScript twin of the Python `services/transitions.py`,
 `registry.py`, `control_reads.py` and `fleet.py`. Events write straight to Postgres, in one
 transaction per request. The Durable Objects (`ControlDO`, `RunDO`, `SinkDO`) get no writes
-any more and stay bound and exported until M10 (#380) deletes them; `POST /admin/export`
+any more and stay bound and exported until M10 (#380) deletes them. `RunDO` is frozen: its
+only code is an `alarm()` that clears its own storage, so a pending ADR-0013 timer can't
+close a run in the state the export reads. `POST /admin/export`
 still reads the frozen `ControlDO` and `SinkDO`. Alembic (in `src/nextflow_telemetry/`) is the
 schema's source of truth.
 
@@ -41,11 +43,14 @@ just contract http://127.0.0.1:8787 contract-token ""   # contract suite, timer 
 
 `CF_TEST_DATABASE_URL` overrides the test database. `wrangler dev` reads
 `localConnectionString`, or `WRANGLER_HYPERDRIVE_LOCAL_CONNECTION_STRING_HYPERDRIVE`.
-Staging deploys with `npx wrangler deploy --env staging`.
+Staging deploys with `npm run deploy` (`wrangler deploy --env staging`).
 
 **Do not deploy the production Worker before M8 (#378).** It would point production at
 `nf_telemetry`, which is empty until `v2_import` loads it: claims would answer 204 and events
-for existing runs would be dropped. Nothing deploys `cf/` automatically.
+for existing runs would be dropped. Nothing deploys `cf/` automatically, and
+`npm run deploy:production` refuses until M8 changes it. A bare `npx wrangler deploy` is the
+one unguarded path, so don't type it. To hotfix the live production Worker before M8, branch
+from `fb84a98`, the last commit before this port, and deploy from there.
 
 First deploy:
 
@@ -276,7 +281,8 @@ ids can name the same run set) and none for a sample without one.
 
 `POST /api/admin/export` (bearer) writes a consistent snapshot of every ControlDO table
 to R2 for the Postgres import (ADR-0013 §8, #376; `src/nextflow_telemetry/v2_import.py`).
-Since #443 nothing writes the Durable Objects, so the export reads the frozen state: the
+Since #443 nothing writes the Durable Objects, and `RunDO`'s pending alarms only clear their
+own storage, so the export reads the state as it was at deploy time: the
 cutover (#378) deploys this Worker, then exports the Durable Objects as they were. M10 deletes
 the route with the classes.
 

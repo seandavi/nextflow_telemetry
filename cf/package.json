@@ -4,7 +4,8 @@
   "type": "module",
   "scripts": {
     "dev": "wrangler dev",
-    "deploy": "wrangler deploy",
+    "deploy": "wrangler deploy --env staging",
+    "deploy:production": "echo 'refused: production deploys wait for the M8 cutover (#378, ADR-0014)' >&2 && exit 1",
     "test": "vitest run",
     "typecheck": "tsc --noEmit"
   },

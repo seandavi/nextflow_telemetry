@@ -135,6 +135,11 @@ Checked while writing this spec, in throwaway files that were deleted afterwards
 7. **`POST /admin/export` stays on `ControlDO`/`SinkDO`, unchanged.** It's the M8 migration
    source for `v2_import`. Keeping it lets the cutover (#378) export the frozen Durable
    Objects after the new Worker is deployed. M10 deletes it with the classes.
+   For that to hold, `RunDO` is frozen in this change: its alarm only clears its own storage,
+   and `arm`/`heartbeat`/`finalize` are gone. The ADR-0013 `alarm()` called `ControlDO`, and
+   with nothing pushing the liveness alarms out, every running run in the frozen state would
+   have been closed as failed about `LIVENESS_MINUTES` after deploy, and the export would
+   have loaded those closures.
 8. **`MODE` and sink-only mode are removed.** ADR-0014 §2 reverses 0013's edge sink, and
    SinkDO gets no writes now. `/admin/reset` no longer touches any Durable Object.
 9. **The fail-closed answer is 503** `{"detail": "API_TOKEN is not configured; writes are refused"}`.
@@ -175,6 +180,9 @@ event's own time.
 | `cf/src/schemas.ts` | `Stats` loses `storage`; `DaemonHeartbeatRequest` requires `hostname` and enumerates `status`; describe strings that name `job_counts`/`run_task_counts`/SinkDO are corrected |
 | `cf/src/readset.ts` | export `normalizeRuns` (moved from `control-do.ts`'s private `normalizeSrrs`) |
 | `cf/src/control-do.ts` | imports `normalizeRuns` from `./readset` and `classifyRun` from `./control-store`; no other change |
+| `cf/src/run-do.ts` | frozen: only `alarm()`, which clears the DO's own storage and never calls `ControlDO` (Departure 7) |
+| `cf/package.json` | `deploy` targets `--env staging`; `deploy:production` refuses until M8 |
+| `cf/docs/diagrams.md` | "Historical" banner (ADR-0013 design) |
 | `cf/wrangler.jsonc` | `localConnectionString` → `…@127.0.0.1:55433/nf_telemetry`; remove `MODE` (top level and `env.staging`) and `triggers`; comments updated |
 | `cf/vitest.config.ts` | Hyperdrive → `nf_cf_test` on 55433 (overridable); `API_TOKEN` binding |
 | `cf/test/support.ts` | **new**: shared test helpers |
@@ -496,7 +504,7 @@ worker-db:
 
 - `v2-local` gets `worker-db` as a dependency (`v2-local: worker-db`), and its comment says
   the timer tier waits for #444.
-- The `contract` recipe doesn't change. Run it as `just contract fast_clock=` against
+- The `contract` recipe doesn't change. Run it as `just contract http://127.0.0.1:8787 contract-token ""` against
   v2-local until #444.
 
 ### 7. Tests (`cf/test`)
@@ -623,8 +631,10 @@ changes.
 - **Commands / dev loop:**
   - `just worker-db`, then `cd cf && npm test`;
   - `just v2-local`;
-  - `just contract fast_clock=` until #444;
-  - staging deploys use `npx wrangler deploy --env staging`.
+  - `just contract http://127.0.0.1:8787 contract-token ""` until #444;
+  - staging deploys use `npm run deploy` (`wrangler deploy --env staging`); `npm run
+    deploy:production` refuses until M8; `fb84a98` is the production hotfix base;
+  - `cf/docs/diagrams.md` gets a "Historical" banner, as the README's Durable Object section did.
 - **Endpoint status:**
   - `/metrics/processes/running` reads `task_events`;
   - `/admin/archive-retired` returns with #444;
@@ -672,7 +682,7 @@ No caller's code changes. Here's what changes for each:
 - [ ] `cd cf && npm run typecheck` and `npm test` pass against `just worker-db`.
 - [ ] `uv run pytest` and `uv run mypy src/nextflow_telemetry` pass. No Python source
       changes.
-- [ ] Against `just v2-local`, `just contract fast_clock=` passes with the timer tier
+- [ ] Against `just v2-local`, `just contract http://127.0.0.1:8787 contract-token ""` passes with the timer tier
       skipped. CI's `v2-local` and `pg-local` jobs pass.
 - [ ] `npx wrangler deploy --dry-run --outdir <tmp>` and `--env staging` succeed, with no
       `triggers` and no `MODE`.
@@ -723,12 +733,15 @@ This needs 55432 to be free. On onclappc02 it isn't, so rely on CI for this one.
   merges would point production at `nf_telemetry`. That database is empty, so claims return
   204 and events for existing runs are dropped. Rollout step 3 says this, and so does
   `cf/README.md`. Nothing deploys `cf/` automatically: no workflow runs `wrangler deploy`.
+  `npm run deploy` is `wrangler deploy --env staging` and `npm run deploy:production`
+  refuses until M8. A bare `npx wrangler deploy` is still unguarded. `cf/README.md` records
+  `fb84a98` as the base for hotfixing production before M8.
 - **No deadline expiry until #444.** Staging runs that lose their wrapper stay open, and
   the claims they hold aren't released. That's acceptable on staging. #444 must land before
   M7.
-- **Pending RunDO alarms at the eventual production deploy.** They fire against the frozen
-  `ControlDO` and mutate only Durable Object state, which `v2_import` has already exported
-  by then. That's harmless, and they're deleted at M10.
+- **Pending RunDO alarms at the eventual production deploy.** `RunDO.alarm()` only clears
+  its own storage (Departure 7), so the frozen `ControlDO` keeps the state at deploy time
+  and the export reads it. The classes are deleted at M10.
 - **Unauthenticated history writes.** `/telemetry` inserts `task_events` for any run name.
   It was always open (ADR-0014 §10), and v2 archived the same events to R2. Postgres is the
   thing that fills now. Watch the table size during M7.
