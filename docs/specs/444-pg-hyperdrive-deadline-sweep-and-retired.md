@@ -116,8 +116,8 @@ Checked while writing this spec (`cf/`, `npm ci`: wrangler 3.114.17, miniflare 3
 
 | File | Change |
 |---|---|
-| `cf/src/control-store.ts` | `SweepResult`, `ArchiveResult`, constants; `ControlStore.sweepDeadlines`, `ControlStore.archiveRetiredJobs`, private `expireClaim` |
-| `cf/src/index.ts` | `SWEEP_CRON`, `ARCHIVE_CRON`; a `scheduled` handler on the default export; `POST /admin/archive-retired` restored; comment on the deprecated no-ops updated |
+| `cf/src/control-store.ts` | `SweepResult`, `ArchiveResult`, `SWEEP_CRON`, `ARCHIVE_CRON`, constants; `ControlStore.sweepDeadlines`, `ControlStore.archiveRetiredJobs`, private `expireClaim` |
+| `cf/src/index.ts` | imports the cron constants; a `scheduled` handler on the default export; `POST /admin/archive-retired` restored; comment on the deprecated no-ops updated |
 | `cf/wrangler.jsonc` | top-level `"triggers": { "crons": ["* * * * *", "0 6 * * *"] }` with its comment |
 | `cf/test/deadline-sweep.test.ts` | **new** (§5) |
 | `cf/test/archive-retired.test.ts` | **new** (§5) |
@@ -265,10 +265,15 @@ rows. That's v2's trade. `runs` rows are never deleted.
 
 ### 5. `cf/src/index.ts`
 
-**Crons:**
+**Crons:** defined in `cf/src/control-store.ts` and imported by `index.ts`, because workerd rejects
+a non-handler export from the main module (it may export only handlers).
 
 ```ts
-/** wrangler.jsonc `triggers.crons`: the deadline sweep and the daily retired-job archive (ADR-0014 §4). */
+// cf/src/control-store.ts
+/**
+ * wrangler.jsonc `triggers.crons`: the deadline sweep and the daily retired-job archive (ADR-0014 §4).
+ * They live here, not in index.ts: workerd rejects a non-handler export from the main module.
+ */
 export const SWEEP_CRON = "* * * * *";
 export const ARCHIVE_CRON = "0 6 * * *";
 ```
@@ -278,7 +283,7 @@ export const ARCHIVE_CRON = "0 6 * * *";
 ```ts
 export default {
   fetch: app.fetch,
-  async scheduled(controller, env) {
+  async scheduled(controller, env, _ctx) {
     const client = await connect(env);
     try {
       const store = new ControlStore(client, deadlinePolicy(env));
@@ -397,7 +402,7 @@ deadlines with `sql`. Each test uses its own workflow id and collection, and cla
 `{ limit, workflow_id }`.
 
 Local helper in `deadline-sweep.test.ts`:
-`seedRun(name: string, stage: "claimed" | "submitted" | "running", maxRetries = 1, samples = 1): Promise<{ runName: string; pk: number }>`.
+`seedRun(name: string, stage: "claimed" | "submitted" | "running", maxRetries = 1, samples = 1): Promise<{ runName: string; pk: number; tags: string[] }>`.
 It registers workflow `name` (`collections: [name]`, `max_retries: maxRetries`), registers
 `samples` samples into collection `name`, reconciles, claims with `workflow_id: name`, and then:
 - for `submitted`, `POST /api/dispatch/submitted`;
