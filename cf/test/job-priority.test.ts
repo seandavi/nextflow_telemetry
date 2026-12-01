@@ -1,70 +1,70 @@
 /**
- * Job priority (#420): claim order by priority, POST /admin/job-priority, and the
- * jobs.priority migration, against the real Worker + Durable Objects (no mocks).
+ * Job priority (#420): claim order by priority and POST /admin/job-priority, against the
+ * real Worker on a real Postgres (no mocks).
  */
-import { env, runInDurableObject, SELF } from "cloudflare:test";
 import { beforeAll, describe, expect, it } from "vitest";
-import type { ControlDO } from "../src/control-do";
 import { authExempt } from "../src/index";
 import * as S from "../src/schemas";
+import { post, resetDb, sql } from "./support";
 
-async function post(path: string, body: unknown) {
-  return SELF.fetch(`https://x${path}`, {
-    method: "POST",
-    headers: { "content-type": "application/json" },
-    body: JSON.stringify(body),
-  });
+/** Workflows wf-a and wf-b (md5-keyed, so a batch names samples as seeded) and the given pending jobs. */
+async function seeded(jobs: { sample: string; wf: "wf-a" | "wf-b"; priority: number; created: string }[]) {
+  await resetDb();
+  const pk: Record<string, number> = {};
+  for (const name of ["wf-a", "wf-b"]) {
+    pk[name] = (
+      await sql(
+        `insert into workflows (workflow_id, version, repository_url, revision, sample_key)
+         values ($1, '1', 'u', 'r', 'sample_id') returning id`,
+        [name],
+      )
+    )[0].id;
+  }
+  for (const j of jobs) {
+    await sql(`insert into samples (sample_id) values ($1) on conflict do nothing`, [j.sample]);
+    await sql(
+      `insert into jobs (sample_id, workflow_pk, workflow_id, workflow_version, status, priority, created_at)
+       values ($1, $2, $3, '1', 'pending', $4, $5)`,
+      [j.sample, pk[j.wf], j.wf, j.priority, j.created],
+    );
+  }
 }
 
-const STAMP = "2026-01-01T00:00:00.000Z";
-let objects = 0;
-
-/** A fresh ControlDO seeded with workflows wf-a (1) and wf-b (2) and the given jobs. */
-async function seeded(jobs: { sample: string; wf: 1 | 2; priority: number; created: string }[]) {
-  const stub = env.CONTROL.get(env.CONTROL.idFromName(`job-priority-${objects++}`));
-  return runInDurableObject(stub, (instance: ControlDO, state) => {
-    const sql = state.storage.sql;
-    for (const [id, name] of [[1, "wf-a"], [2, "wf-b"]] as const) {
-      sql.exec(
-        `insert into workflows (id, workflow_id, version, repository_url, revision, status, sample_key, created_at, updated_at)
-         values (?, ?, '1', 'u', 'r', 'active', 'sample_id', ?, ?)`, id, name, STAMP, STAMP);
-    }
-    for (const j of jobs) {
-      sql.exec(
-        `insert into jobs (sample_id, workflow_pk, workflow_id, workflow_version, status, priority, created_at)
-         values (?, ?, ?, '1', 'pending', ?, ?)`, j.sample, j.wf, j.wf === 1 ? "wf-a" : "wf-b", j.priority, j.created);
-    }
-    return instance;
-  }).then(() => stub);
-}
+const claim = async (body: Record<string, unknown>) => ((await (await post("/api/dispatch/batch", body)).json()) as any);
 
 describe("claimBatch orders by priority", () => {
   it("claims a priority-0 job ahead of a priority -1 job created earlier", async () => {
-    const stub = await seeded([
-      { sample: "old", wf: 1, priority: -1, created: "2026-01-01" },
-      { sample: "new", wf: 1, priority: 0, created: "2026-01-02" },
+    await seeded([
+      { sample: "old", wf: "wf-a", priority: -1, created: "2026-01-01" },
+      { sample: "new", wf: "wf-a", priority: 0, created: "2026-01-02" },
     ]);
-    const batch = await runInDurableObject(stub, (i: ControlDO) => i.claimBatch(1, ["wf-a"]));
-    expect(batch!.jobs.map((j: any) => j.sample_id)).toEqual(["new"]);
+    const batch = await claim({ limit: 1, workflow_id: "wf-a" });
+    expect(batch.jobs.map((j: any) => j.sample_id)).toEqual(["new"]);
   });
 
   it("picks the version whose best pending job has the highest priority", async () => {
-    const stub = await seeded([
-      { sample: "a1", wf: 1, priority: -1, created: "2026-01-01" },
-      { sample: "b1", wf: 2, priority: 0, created: "2026-01-02" },
+    await seeded([
+      { sample: "a1", wf: "wf-a", priority: -1, created: "2026-01-01" },
+      { sample: "b1", wf: "wf-b", priority: 0, created: "2026-01-02" },
     ]);
-    const batch = await runInDurableObject(stub, (i: ControlDO) => i.claimBatch(10));
-    expect(batch!.workflow_id).toBe("wf-b");
-    expect(batch!.jobs.map((j: any) => j.sample_id)).toEqual(["b1"]);
+    const batch = await claim({ limit: 10 });
+    expect(batch.workflow_id).toBe("wf-b");
+    expect(batch.jobs.map((j: any) => j.sample_id)).toEqual(["b1"]);
   });
 
-  it("breaks equal-priority ties by workflow id, as before", async () => {
-    const stub = await seeded([
-      { sample: "a1", wf: 1, priority: 0, created: "2026-01-02" },
-      { sample: "b1", wf: 2, priority: 0, created: "2026-01-01" },
+  it("breaks equal-priority ties by oldest created_at across workflows", async () => {
+    await seeded([
+      { sample: "a1", wf: "wf-a", priority: 0, created: "2026-01-02" },
+      { sample: "b1", wf: "wf-b", priority: 0, created: "2026-01-01" },
     ]);
-    const batch = await runInDurableObject(stub, (i: ControlDO) => i.claimBatch(10));
-    expect(batch!.workflow_id).toBe("wf-a");
+    expect((await claim({ limit: 10 })).workflow_id).toBe("wf-b");
+  });
+
+  it("answers 204 when nothing is pending, and honors workflow_version", async () => {
+    await seeded([{ sample: "a1", wf: "wf-a", priority: 0, created: "2026-01-01" }]);
+    expect((await post("/api/dispatch/batch", { limit: 10, workflow_version: "nope" })).status).toBe(204);
+    expect((await claim({ limit: 10, workflow_version: "1" })).workflow_id).toBe("wf-a");
+    expect((await post("/api/dispatch/batch", { limit: 10 })).status).toBe(204);
   });
 });
 
@@ -72,17 +72,14 @@ describe("POST /admin/job-priority", () => {
   let p1: number;
   let p2: number;
 
-  const stub = () => env.CONTROL.get(env.CONTROL.idFromName("v1"));
-  const priorities = () =>
-    runInDurableObject(stub(), (_i: ControlDO, state) =>
-      Object.fromEntries(
-        state.storage.sql.exec(`select sample_id, workflow_pk, priority from jobs`).toArray()
-          .map((r: any) => [`${r.sample_id}/${r.workflow_pk}`, r.priority]),
-      ));
+  const priorities = async () =>
+    Object.fromEntries(
+      (await sql(`select sample_id, workflow_pk, priority from jobs`)).map((r) => [`${r.sample_id}/${r.workflow_pk}`, r.priority]),
+    );
   const setPriority = (body: unknown) => post("/api/admin/job-priority", body);
 
   beforeAll(async () => {
-    await post("/api/admin/reset", {});
+    await resetDb();
     p1 = ((await (await post("/api/workflows", {
       workflow_id: "prio-a", version: "1", repository_url: "u", revision: "r", collections: ["PZ", "PC"],
     })).json()) as any).id;
@@ -140,19 +137,5 @@ describe("POST /admin/job-priority", () => {
       expect(typeof ((await res.json()) as any).detail).toBe("string");
     }
     expect(authExempt("POST", "/api/admin/job-priority")).toBe(false);
-  });
-
-  it("adds jobs.priority to a jobs table created before it", async () => {
-    await runInDurableObject(stub(), (instance: ControlDO, state) => {
-      const sql = state.storage.sql;
-      sql.exec(`alter table jobs drop column priority`);
-      (instance as any).addJobPriority();
-      (instance as any).addJobPriority();
-      const rows = sql.exec(`select priority from jobs`).toArray();
-      expect(rows.length).toBeGreaterThan(0);
-      for (const r of rows) expect(r.priority).toBe(0);
-      const col = sql.exec(`select "notnull" as nn, dflt_value from pragma_table_info('jobs') where name = 'priority'`).one();
-      expect(col).toEqual({ nn: 1, dflt_value: "0" });
-    });
   });
 });

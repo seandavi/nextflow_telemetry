@@ -1,19 +1,21 @@
 /**
- * The job lifecycle, end to end, against the real Worker + real Durable
- * Objects (miniflare, no mocks):
+ * The job lifecycle, end to end, against the real Worker on a real Postgres
+ * (miniflare + `just worker-db`, no mocks):
  *
  *   pending -> claimed -> submitted -> running -> completed
  *                                            \-> swept -> retry -> dead letter
  *
- * plus the two things that used to need cron sweepers and now hang off DO
- * alarms: claim expiry and heartbeat death.
+ * Deadline expiry is the cron sweep's job (#444); here the transitions only set
+ * and clear the deadline columns.
  */
-import { createExecutionContext, env, runDurableObjectAlarm, runInDurableObject, SELF, waitOnExecutionContext } from "cloudflare:test";
-import { afterEach, beforeAll, describe, expect, it } from "vitest";
-import type { ControlDO } from "../src/control-do";
+import { createExecutionContext, env, SELF, waitOnExecutionContext } from "cloudflare:test";
+import { beforeAll, describe, expect, it } from "vitest";
 import worker, { authExempt, resetAllowed } from "../src/index";
+import { classifyRun } from "../src/control-store";
 import { readsetIdForRuns } from "../src/readset";
+import { z } from "zod";
 import * as S from "../src/schemas";
+import { get, patch, post, put, resetDb, runEvent, sql, weblog } from "./support";
 
 const WF = {
   workflow_id: "cmgd",
@@ -23,39 +25,17 @@ const WF = {
   max_retries: 1,
 };
 
-async function post(path: string, body: unknown, init: RequestInit = {}) {
-  return SELF.fetch(`https://x${path}`, {
-    method: "POST",
-    headers: { "content-type": "application/json" },
-    body: JSON.stringify(body),
-    ...init,
-  });
-}
-
-async function get(path: string) {
-  return SELF.fetch(`https://x${path}`);
-}
-
-/** POST a run-lifecycle event exactly the way run_wrapper does: multipart. */
-async function runEvent(runName: string, event: Record<string, unknown>) {
-  const fd = new FormData();
-  fd.set("event", JSON.stringify({ utc_time: new Date().toISOString(), ...event }));
-  return SELF.fetch(`https://x/api/runs/${runName}/event`, { method: "POST", body: fd });
-}
-
-async function weblog(runName: string, event: string, extra: Record<string, unknown> = {}) {
-  return post("/telemetry", {
-    runId: "nf-uuid-1",
-    runName,
-    event,
-    utcTime: new Date().toISOString(),
-    ...extra,
-  });
-}
-
 async function claim(limit = 10) {
   const res = await post("/api/dispatch/batch", { limit });
   return res.status === 204 ? null : ((await res.json()) as any);
+}
+
+/** Calls the Worker with a swapped env so the suite-wide bindings are untouched. */
+async function withEnv(overrides: Record<string, unknown>, path: string, init: RequestInit) {
+  const ctx = createExecutionContext();
+  const res = await worker.fetch(new Request(`https://x${path}`, init), { ...env, ...overrides }, ctx);
+  await waitOnExecutionContext(ctx);
+  return res;
 }
 
 async function summary(pk: number) {
@@ -64,33 +44,8 @@ async function summary(pk: number) {
 
 let pk: number;
 
-/**
- * The job_counts table is only worth having if it can never disagree with the
- * jobs it counts. Every test in this file churns job status — claim, sweep,
- * expire, dead-letter, requeue — so re-deriving the counts after each one is
- * the check that the triggers cover every write path.
- */
-afterEach(async () => {
-  const stub = env.CONTROL.get(env.CONTROL.idFromName("v1"));
-  await runInDurableObject(stub, (_instance: ControlDO, state) => {
-    const sql = state.storage.sql;
-    const truth = sql
-      .exec(`select workflow_pk, status, count(*) as n from jobs group by workflow_pk, status`)
-      .toArray();
-    const counters = new Map(
-      sql
-        .exec(`select workflow_pk, status, n from job_counts where n > 0`)
-        .toArray()
-        .map((r: any) => [`${r.workflow_pk}:${r.status}`, r.n]),
-    );
-    for (const r of truth as any[]) {
-      expect(counters.get(`${r.workflow_pk}:${r.status}`), `${r.workflow_pk}:${r.status}`).toBe(r.n);
-    }
-    expect(counters.size).toBe(truth.length);
-  });
-});
-
 beforeAll(async () => {
+  await resetDb();
   const wf = (await (await post("/api/workflows", WF)).json()) as any;
   pk = wf.id;
   for (const [sample_id, srr] of [
@@ -163,56 +118,62 @@ describe("happy path", () => {
   });
 });
 
-describe("timers replace sweepers", () => {
-  it("expires an unconfirmed claim and returns its jobs to pending", async () => {
+describe("deadline columns", () => {
+  const deadlines = async (runName: string) =>
+    (
+      await sql(
+        `select claim_expires_at is not null as claim, submit_deadline is not null as submit,
+                liveness_deadline is not null as liveness, status,
+                extract(epoch from claim_expires_at - now()) as claim_ttl
+           from runs where run_name = $1`,
+        [runName],
+      )
+    )[0];
+
+  it("sets one deadline per phase and clears them all when the run closes", async () => {
     const batch = await claim(1);
-    expect((await summary(pk)).claimed).toBe(1);
+    let d = await deadlines(batch.run_name);
+    expect([d.claim, d.submit, d.liveness]).toEqual([true, false, false]);
+    // CLAIM_TTL_MINUTES is 5 in wrangler.jsonc.
+    expect(Math.abs(Number(d.claim_ttl) - 300)).toBeLessThanOrEqual(5);
 
-    // No /dispatch/submitted follows. Fire the claim-TTL alarm the DO armed.
-    const stub = env.RUN.get(env.RUN.idFromName(batch.run_name));
-    expect(await runDurableObjectAlarm(stub)).toBe(true);
+    await post("/api/dispatch/submitted", { run_name: batch.run_name });
+    d = await deadlines(batch.run_name);
+    expect([d.status, d.claim, d.submit, d.liveness]).toEqual(["submitted", false, true, false]);
 
-    const s = await summary(pk);
-    expect(s.claimed).toBe(0);
-    expect(s.pending).toBe(2);
-    const run = (await (await get(`/api/runs/${batch.run_name}`)).json()) as any;
-    expect(run.status).toBe("expired");
-    // An expired claim burns no retry budget — nothing was attempted.
-    expect(run.job_status_counts).toEqual({});
+    await weblog(batch.run_name, "started");
+    d = await deadlines(batch.run_name);
+    expect([d.status, d.claim, d.submit, d.liveness]).toEqual(["running", false, true, false]);
+
+    expect((await runEvent(batch.run_name, { type: "heartbeat" })).status).toBe(201);
+    d = await deadlines(batch.run_name);
+    expect([d.claim, d.submit, d.liveness]).toEqual([false, false, true]);
+
+    await weblog(batch.run_name, "completed");
+    d = await deadlines(batch.run_name);
+    expect([d.status, d.claim, d.submit, d.liveness]).toEqual(["completed", false, false, false]);
   });
 
-  it("closes a run whose heartbeats stop, and dead-letters at retry budget", async () => {
-    const batch = await claim(1);
-    await post("/api/dispatch/submitted", { run_name: batch.run_name });
-    await weblog(batch.run_name, "started");
-    expect((await runEvent(batch.run_name, { type: "heartbeat" })).status).toBe(201);
-
-    // Wrapper dies. The liveness alarm — not a cron scan — closes the run.
-    const stub = env.RUN.get(env.RUN.idFromName(batch.run_name));
-    expect(await runDurableObjectAlarm(stub)).toBe(true);
-
-    const run = (await (await get(`/api/runs/${batch.run_name}`)).json()) as any;
-    expect(run.status).toBe("failed");
-    expect(run.slurm_reason).toMatch(/presumed dead/);
-
-    // max_retries is 1 and this sample already burned its retry above, so it
-    // lands in the dead-letter queue instead of going back to pending.
+  it("dead-letters a job at its retry budget, and requeue resolves the letter", async () => {
+    // max_retries is 1 and this sample burned its retry in the happy path, so the
+    // run that closed without MARK_COMPLETE dead-lettered it instead of retrying.
     const s = await summary(pk);
-    expect(s.failed + s.dead_letter).toBeGreaterThan(0);
+    expect(s.failed).toBe(1);
     expect(s.dead_letter).toBe(1);
 
     const requeued = (await (await post("/api/admin/requeue-dead-letter", {})).json()) as any;
     expect(requeued.requeued).toBe(1);
     expect((await summary(pk)).dead_letter).toBe(1); // row stays, marked resolved
     expect((await summary(pk)).failed).toBe(0);
+    expect((await summary(pk)).pending).toBe(2);
   });
 });
 
 describe("wire compatibility", () => {
   it("204s an empty claim and no-ops the deprecated sweeper endpoints", async () => {
-    await post(`/api/workflows/${pk}/status`, { status: "paused" }, { method: "PATCH" });
+    await patch(`/api/workflows/${pk}/status`, { status: "paused" });
     expect((await post("/api/dispatch/batch", { limit: 5 })).status).toBe(204);
-    await post(`/api/workflows/${pk}/status`, { status: "active" }, { method: "PATCH" });
+    await patch(`/api/workflows/${pk}/status`, { status: "active" });
 
     const requeue = (await (await post("/api/dispatch/requeue-expired", {})).json()) as any;
     expect(requeue).toEqual({ requeued_runs: 0 });
@@ -251,17 +212,14 @@ describe("wire compatibility", () => {
   });
 
   it("registers daemons and reports undispatchable work", async () => {
-    await SELF.fetch("https://x/api/daemons/heartbeat", {
-      method: "PUT",
-      headers: { "content-type": "application/json" },
-      body: JSON.stringify({
-        agent_id: "login07:cmgd",
-        hostname: "login07",
-        workflow_id: "cmgd",
-        mode: "slurm",
-        batch_size: 10,
-      }),
+    const hb = await put("/api/daemons/heartbeat", {
+      agent_id: "login07:cmgd",
+      hostname: "login07",
+      workflow_id: "cmgd",
+      mode: "slurm",
+      batch_size: 10,
     });
+    expect(hb.status).toBe(200);
     const daemons = (await (await get("/api/daemons")).json()) as any[];
     expect(daemons[0].is_active).toBe(true);
 
@@ -278,63 +236,7 @@ describe("wire compatibility", () => {
   });
 });
 
-// Destructive — empties the jobs table, so it runs last.
-describe("retired-version archival", () => {
-  it("moves a retired version's jobs to R2 and reclaims the space", async () => {
-    const before = (await (await get("/api/admin/stats")).json()) as any;
-    const liveJobs = Object.values(before.jobs_by_status as Record<string, number>).reduce(
-      (a, b) => a + b,
-      0,
-    );
-    expect(liveJobs).toBe(3);
-    expect(before.storage.bytes).toBeGreaterThan(0);
-
-    await post(`/api/workflows/${pk}/status`, { status: "retired" }, { method: "PATCH" });
-    const res = (await (await post("/api/admin/archive-retired", {})).json()) as any;
-    expect(res).toEqual({ workflows_archived: 1, jobs_archived: expect.any(Number) });
-
-    // Live state is empty; the counters went with it.
-    const after = (await (await get("/api/admin/stats")).json()) as any;
-    expect(after.jobs_by_status).toEqual({});
-    expect((await summary(pk)).total).toBe(0);
-
-    // ...and the rows are on R2, one gzipped NDJSON object under the workflow.
-    const listed = await env.STORE.list({ prefix: `archive/jobs/${pk}/` });
-    expect(listed.objects).toHaveLength(1);
-    const obj = await env.STORE.get(listed.objects[0].key);
-    const text = await new Response(
-      obj!.body!.pipeThrough(new DecompressionStream("gzip")),
-    ).text();
-    const lines = text.trim().split("\n").map((l) => JSON.parse(l));
-    expect(lines.filter((l) => l.sample_id && l.workflow_pk === pk).length).toBeGreaterThan(0);
-    expect(lines.some((l) => l.sample_id === "sampleA" && l.status === "completed")).toBe(true);
-  });
-
-  it("leaves a retired version alone while its runs are still in flight", async () => {
-    await post("/api/workflows", { ...WF, version: "9.9.10" }, {});
-    const wf2 = ((await (await get("/api/workflows")).json()) as any[]).find(
-      (w) => w.version === "9.9.10",
-    );
-    await post("/api/admin/reconcile-jobs", {});
-    const batch = await claim(1);
-    expect(batch.workflow_version).toBe("9.9.10");
-
-    await post(`/api/workflows/${wf2.id}/status`, { status: "retired" }, { method: "PATCH" });
-    const res = (await (await post("/api/admin/archive-retired", {})).json()) as any;
-    expect(res.workflows_archived).toBe(0);
-
-    // Once the claim expires the job is pending again — no longer in flight —
-    // and the next sweep takes it. Only one job is left to archive: retiring
-    // already deleted the two *pending* jobs (v1 semantics, so a retired
-    // version stops dispatching immediately), and archival exists for the rest.
-    await runDurableObjectAlarm(env.RUN.get(env.RUN.idFromName(batch.run_name)));
-    const second = (await (await post("/api/admin/archive-retired", {})).json()) as any;
-    expect(second.workflows_archived).toBe(1);
-    expect(second.jobs_archived).toBe(1);
-  });
-});
-
-// Destructive by definition — must be the last describe in the file.
+// Reads the corpus the suite above left behind.
 describe("responses match the published contract", () => {
   // Runs against the corpus the suite above left behind. A handler that
   // changes shape fails here before it fails in the frontend (#184, #173).
@@ -345,6 +247,8 @@ describe("responses match the published contract", () => {
   };
   it("stats, workflows, samples, cohorts, runs", async () => {
     await parse("/api/admin/stats", S.Stats);
+    await parse("/api/admin/dispatchability", z.looseObject({ stuck: z.array(z.unknown()) }));
+    await parse("/api/daemons", S.Daemon.array());
     await parse("/api/workflows", S.Workflow.array());
     await parse("/api/samples?limit=5", S.SampleList);
     await parse("/api/samples/facets/collections", S.CollectionFacets);
@@ -370,6 +274,48 @@ describe("auth exemptions", () => {
       expect(authExempt("POST", p), p).toBe(false);
     }
   });
+
+  it("fails closed when API_TOKEN is unset: 503 on a write, nothing written; the event routes pass", async () => {
+    const before = ((await (await get("/api/admin/stats")).json()) as any).samples;
+    const unset = { API_TOKEN: undefined };
+    const detail = { detail: "API_TOKEN is not configured; writes are refused" };
+
+    const reconcile = await withEnv(unset, "/api/admin/reconcile-jobs", { method: "POST" });
+    expect(reconcile.status).toBe(503);
+    expect(await reconcile.json()).toEqual(detail);
+
+    const heartbeat = await withEnv(unset, "/api/daemons/heartbeat", {
+      method: "PUT",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ agent_id: "nobody", hostname: "h" }),
+    });
+    expect(heartbeat.status).toBe(503);
+    expect(await heartbeat.json()).toEqual(detail);
+
+    const sample = await withEnv(unset, "/api/samples", {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ sample_id: "unauth", ncbi_accession: "SRR888888" }),
+    });
+    expect(sample.status).toBe(503);
+    expect(((await (await get("/api/admin/stats")).json()) as any).samples).toBe(before);
+    expect((await sql(`select 1 from daemons where agent_id = 'nobody'`)).length).toBe(0);
+
+    // GETs and the three event routes still pass the middleware.
+    expect((await withEnv(unset, "/api/admin/stats", { method: "GET" })).status).toBe(200);
+    const telemetry = await withEnv(unset, "/telemetry", {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ runId: "x", runName: "auth-probe", event: "started", utcTime: new Date().toISOString() }),
+    });
+    expect(telemetry.status).toBe(200);
+    const fd = new FormData();
+    fd.set("event", JSON.stringify({ event: "x" }));
+    expect((await withEnv(unset, "/runs/x/event", { method: "POST", body: fd })).status).toBe(422);
+    const logs = new FormData();
+    logs.set("run_name", "");
+    expect((await withEnv(unset, "/task-logs", { method: "POST", body: logs })).status).toBe(400);
+  });
 });
 
 describe("reset", () => {
@@ -380,19 +326,27 @@ describe("reset", () => {
     }
   });
 
-  it("empties every object and the R2 prefixes", async () => {
+  it("empties every table and the R2 prefixes", async () => {
     // Leave something in each store first, so an empty result afterwards means
     // "cleared" rather than "was never populated".
+    await post("/api/workflows", { ...WF, workflow_id: "resetwf" });
     await post("/api/samples", { sample_id: "resetme", ncbi_accession: "SRR999999" });
-    await weblog("reset-probe", "process_started", {
-      trace: { tag: "resetme", process: "RESET_PROBE", status: "RUNNING" },
+    await post("/api/admin/reconcile-jobs", {});
+    const batch = (await (await post("/api/dispatch/batch", { limit: 5, workflow_id: "resetwf" })).json()) as any;
+    await weblog(batch.run_name, "started");
+    await weblog(batch.run_name, "process_started", {
+      trace: { task_id: 1, tag: "resetme", process: "RESET_PROBE", status: "RUNNING" },
     });
+    await env.STORE.put("task-logs/reset-probe/ab/command_out", "x");
+    await env.STORE.put("nextflow-logs/reset-probe/nextflow.log", "x");
     expect(((await (await get("/api/admin/stats")).json()) as any).samples).toBeGreaterThan(0);
     expect(((await (await get("/api/metrics/processes/running")).json()) as any).by_process.length)
       .toBeGreaterThan(0);
 
     const res = (await (await post("/api/admin/reset", {})).json()) as any;
     expect(res.cleared.samples).toBeGreaterThan(0);
+    expect(res.cleared.task_events).toBeGreaterThan(0);
+    expect(res.r2_objects_deleted).toBeGreaterThanOrEqual(2);
 
     const stats = (await (await get("/api/admin/stats")).json()) as any;
     expect(stats.samples).toBe(0);
@@ -401,13 +355,11 @@ describe("reset", () => {
     expect(stats.runs_by_status).toEqual({});
     expect(stats.dead_letter_unresolved).toBe(0);
 
-    // The phantom in-flight counters go too — they are cumulative, so test
-    // traffic would otherwise leave permanent residue in the live metrics.
     const running = (await (await get("/api/metrics/processes/running")).json()) as any;
     expect(running.by_process).toEqual([]);
     expect(running.total_running).toBe(0);
 
-    for (const prefix of ["ledger/", "telemetry/", "archive/", "task-logs/", "nextflow-logs/"]) {
+    for (const prefix of ["task-logs/", "nextflow-logs/"]) {
       const listed = await env.STORE.list({ prefix });
       expect(listed.objects, `R2 prefix ${prefix}`).toHaveLength(0);
     }
@@ -415,14 +367,6 @@ describe("reset", () => {
 });
 
 describe("production hardening", () => {
-  // Calls the Worker with a swapped env so the suite-wide ALLOW_RESET=true is untouched.
-  async function withEnv(overrides: Record<string, string | undefined>, path: string, init: RequestInit) {
-    const ctx = createExecutionContext();
-    const res = await worker.fetch(new Request(`https://x${path}`, init), { ...env, ...overrides }, ctx);
-    await waitOnExecutionContext(ctx);
-    return res;
-  }
-
   it("POST /admin/reset is 403 when ALLOW_RESET is false or unset, even with a valid token", async () => {
     const init = { method: "POST", headers: { authorization: "Bearer t" } };
     for (const ALLOW_RESET of ["false", undefined]) {
@@ -497,8 +441,8 @@ describe("failed runs", () => {
     const batch = (await (await post("/api/dispatch/batch", { limit: 10, workflow_id: "failwf" })).json()) as any;
     await weblog(batch.run_name, "started");
     const t = { tag: "sampleG", process: "cmgd:kneaddata", hash: "ab/cdef12" };
-    await weblog(batch.run_name, "process_completed", { trace: { ...t, status: "FAILED", exit: 137, attempt: 1, error_action: "RETRY" } });
-    await weblog(batch.run_name, "process_completed", { trace: { ...t, status: "COMPLETED", exit: 0, attempt: 2 } });
+    await weblog(batch.run_name, "process_completed", { trace: { ...t, task_id: 1, status: "FAILED", exit: 137, attempt: 1, error_action: "RETRY" } });
+    await weblog(batch.run_name, "process_completed", { trace: { ...t, task_id: 2, status: "COMPLETED", exit: 0, attempt: 2 } });
     const run = (await (await get(`/api/runs/${batch.run_name}`)).json()) as any;
     expect(run.task_status_counts).toEqual({ FAILED: 1, COMPLETED: 1 });
     expect(run.failed_tasks).toEqual([
@@ -527,20 +471,6 @@ describe("registrations are bundles (ADR-0010)", () => {
     collections: ["PILOT1"],
   };
   let bundlePk: number;
-
-  it("adds params and collections to a workflows table created before them", async () => {
-    const stub = env.CONTROL.get(env.CONTROL.idFromName("v1"));
-    await runInDurableObject(stub, (instance: ControlDO, state) => {
-      const sql = state.storage.sql;
-      sql.exec(`alter table workflows drop column params`);
-      sql.exec(`alter table workflows drop column collections`);
-      (instance as any).addWorkflowBundleColumns();
-      (instance as any).addWorkflowBundleColumns();
-      const rows = sql.exec(`select params, collections from workflows`).toArray();
-      expect(rows.length).toBeGreaterThan(0);
-      expect(rows.every((r) => r.params === "{}" && r.collections === null)).toBe(true);
-    });
-  });
 
   it("round-trips params and collections, and 409s a version re-registered with different params", async () => {
     const res = await post("/api/workflows", BUNDLE);
@@ -611,36 +541,26 @@ describe("registrations are bundles (ADR-0010)", () => {
 describe("readset ids (ADR-0007)", () => {
   const RS_WF = { ...WF, workflow_id: "cmgd_rs", version: "3.0.0", collections: ["RSPILOT"] };
 
-  it("backfills readset ids and marks every existing registration md5-keyed, idempotently", async () => {
-    // The suite reset the corpus above; this is the pre-ADR-0007 state.
-    await post("/api/workflows", WF);
-    await post("/api/samples", { sample_id: "sampleA", ncbi_accession: "SRR000001" });
-    const stub = env.CONTROL.get(env.CONTROL.idFromName("v1"));
-    await runInDurableObject(stub, async (instance: ControlDO, state) => {
-      const sql = state.storage.sql;
-      sql.exec(`drop index samples_readset`);
-      sql.exec(`alter table samples drop column readset_id`);
-      sql.exec(`alter table workflows drop column sample_key`);
-      await (instance as any).addReadsetIds();
-      await (instance as any).addReadsetIds();
-      const a = sql.exec(`select readset_id from samples where sample_id = 'sampleA'`).one();
-      expect(a.readset_id).toBe("RS.29BkNp8wxCWwuhVe3luQxYtv97BwdwjF"); // ADR-0007 golden: SRR000001
-      expect(sql.exec(`select count(*) as n from samples where readset_id is null`).one().n).toBe(0);
-      const keys = sql.exec(`select distinct sample_key from workflows`).toArray().map((r) => r.sample_key);
-      expect(keys).toEqual(["sample_id"]);
-    });
-    // Re-registering a pre-existing version keeps its key, and so its output folders.
-    const wf = (await (await post("/api/workflows", WF)).json()) as any;
-    expect(wf.sample_key).toBe("sample_id");
-  });
-
   it("looks a sample up by either id", async () => {
+    await post("/api/samples", { sample_id: "sampleA", ncbi_accession: "SRR000001" });
     const byMd5 = (await (await get("/api/samples/sampleA")).json()) as any;
     expect(byMd5.readset_id).toBe("RS.29BkNp8wxCWwuhVe3luQxYtv97BwdwjF");
     const byRs = (await (await get("/api/samples/RS.29BkNp8wxCWwuhVe3luQxYtv97BwdwjF")).json()) as any;
     expect(byRs.sample_id).toBe("sampleA");
     const found = (await (await get("/api/samples?search=29BkNp8wx")).json()) as any;
     expect(found.items.map((s: any) => s.sample_id)).toEqual(["sampleA"]);
+  });
+
+  it("answers 409 when a run already belongs to another readset, and finds no readset for a non-run entry", async () => {
+    await post("/api/samples", { sample_id: "other-set", ncbi_accession: "SRR000700;SRR000777" });
+    const clash = await post("/api/samples", { sample_id: "clash", ncbi_accession: "SRR000700;SRR000888" });
+    expect(clash.status).toBe(409);
+    expect(((await clash.json()) as any).detail).toContain("SRR000700");
+    expect((await get("/api/samples/clash")).status).toBe(404);
+    // A sample with a placeholder in its run list has no readset, so by-srr can't find it.
+    await post("/api/samples", { sample_id: "placeholder", ncbi_accession: "n/a;SRR000555" });
+    expect((await get("/api/samples/by-srr/SRR000555")).status).toBe(404);
+    expect(((await (await get("/api/samples/by-srr/SRR000777")).json()) as any).sample_id).toBe("other-set");
   });
 
   it("hands a readset-keyed registration's pipeline readset ids, one job per readset", async () => {
@@ -669,6 +589,15 @@ describe("readset ids (ADR-0007)", () => {
   });
 
   it("leaves an md5-keyed registration unchanged: md5 in the batch, md5 MARK_COMPLETE", async () => {
+    // Registrations that predate ADR-0007 (loaded by v2_import) are keyed by the md5 sample_id.
+    await sql(
+      `insert into workflows (workflow_id, version, repository_url, revision, sample_key)
+       values ($1, $2, $3, $4, 'sample_id')`,
+      [WF.workflow_id, WF.version, WF.repository_url, WF.revision],
+    );
+    // Re-registering keeps the key it was created with, and so its output folders.
+    const again = (await (await post("/api/workflows", WF)).json()) as any;
+    expect(again.sample_key).toBe("sample_id");
     await post("/api/samples", { sample_id: "md5only", ncbi_accession: "SRR300001" });
     await post("/api/admin/reconcile-jobs", {});
     const batch = (await (await post("/api/dispatch/batch", { limit: 50, workflow_id: "cmgd" })).json()) as any;
@@ -689,7 +618,6 @@ describe("readset ids (ADR-0007)", () => {
 
 describe("run classification", () => {
   it("calls a submitted run with no wrapper heartbeat queued, however long it waits", async () => {
-    const { classifyRun } = await import("../src/control-do");
     const old = new Date(Date.now() - 3 * 86_400_000).toISOString();
     expect(classifyRun({ status: "submitted", submitted_at: old, last_heartbeat_at: null })).toBe("queued");
     expect(classifyRun({ status: "running", submitted_at: old, last_heartbeat_at: old })).toBe("stalled");
@@ -699,40 +627,39 @@ describe("run classification", () => {
 
 describe("reconcile at scale", () => {
   // Production timed out at ~6k samples when the scope check was a correlated
-  // IN list (rebuilt per sample: samples x collection_samples). Own DO, so the
-  // bulk rows stay out of the shared "v1" corpus.
+  // IN list (rebuilt per sample: samples x collection_samples).
   it("reconciles scoped and unscoped registrations over 6k samples quickly", async () => {
-    const stub = env.CONTROL.get(env.CONTROL.idFromName("reconcile-scale"));
-    await runInDurableObject(stub, (instance: ControlDO, state) => {
-      const sql = state.storage.sql;
-      const t = new Date().toISOString();
-      const N = 6000;
-      for (let i = 0; i < N; i++) {
-        // The last 50 rows repeat an earlier row's readset.
-        sql.exec(
-          `insert into samples (sample_id, readset_id, created_at, updated_at) values (?, ?, ?, ?)`,
-          `s${i}`, `RS.${i % (N - 50)}`, t, t,
-        );
-        sql.exec(`insert into collection_samples values (?, ?, ?)`, `C${i % 40}`, `s${i}`, t);
-      }
-      const wf = `insert into workflows (workflow_id, version, repository_url, revision, status, created_at, updated_at, collections, sample_key)
-                  values (?, '1', 'r', 'r', ?, ?, ?, ?, ?)`;
-      sql.exec(wf, "scoped", "active", t, t, JSON.stringify(Array.from({ length: 36 }, (_, i) => `C${i}`)), "readset_id");
-      sql.exec(wf, "all", "active", t, t, null, "sample_id");
-      sql.exec(wf, "old", "retired", t, t, null, "sample_id");
+    await resetDb();
+    const N = 6000;
+    // The last 50 rows repeat an earlier row's readset.
+    await sql(
+      `insert into samples (sample_id, readset_id)
+       select 's' || i, 'RS.' || (i % $1::int) from generate_series(0, $2::int - 1) i`,
+      [N - 50, N],
+    );
+    await sql(`insert into collections (collection_id) select 'C' || i from generate_series(0, 39) i`);
+    await sql(
+      `insert into collection_samples (collection_id, sample_id)
+       select 'C' || (i % 40), 's' || i from generate_series(0, $1::int - 1) i`,
+      [N],
+    );
+    const wf = `insert into workflows (workflow_id, version, repository_url, revision, status, collections, sample_key)
+                values ($1, '1', 'r', 'r', $2, $3::varchar[], $4)`;
+    await sql(wf, ["scoped", "active", Array.from({ length: 36 }, (_, i) => `C${i}`), "readset_id"]);
+    await sql(wf, ["all", "active", null, "sample_id"]);
+    await sql(wf, ["old", "retired", null, "sample_id"]);
 
-      const t0 = Date.now();
-      const n = instance.reconcileJobs();
-      expect(Date.now() - t0).toBeLessThan(2000);
-      // Scoped + readset-keyed: one job per readset, on its earliest row, in C0..C35.
-      let scoped = 0;
-      for (let i = 0; i < N - 50; i++) if (i % 40 < 36) scoped++;
-      const per = Object.fromEntries(
-        sql.exec(`select workflow_id, count(*) as n from jobs group by workflow_id`).toArray().map((r: any) => [r.workflow_id, r.n]),
-      );
-      expect(per).toEqual({ scoped, all: N });
-      expect(n).toBe(scoped + N);
-      expect(instance.reconcileJobs()).toBe(0);
-    });
+    const t0 = Date.now();
+    const res = (await (await post("/api/admin/reconcile-jobs", {})).json()) as any;
+    expect(Date.now() - t0).toBeLessThan(5000);
+    // Scoped + readset-keyed: one job per readset, on its earliest row, in C0..C35.
+    let scoped = 0;
+    for (let i = 0; i < N - 50; i++) if (i % 40 < 36) scoped++;
+    const per = Object.fromEntries(
+      (await sql(`select workflow_id, count(*)::int as n from jobs group by workflow_id`)).map((r) => [r.workflow_id, r.n]),
+    );
+    expect(per).toEqual({ scoped, all: N });
+    expect(res.jobs_created).toBe(scoped + N);
+    expect(((await (await post("/api/admin/reconcile-jobs", {})).json()) as any).jobs_created).toBe(0);
   });
 });

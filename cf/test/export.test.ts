@@ -1,24 +1,19 @@
 /**
  * POST /admin/export (#376): a consistent ControlDO export to R2 plus the event
- * cursor, against the real Worker + Durable Objects (miniflare, no mocks).
+ * cursor, against the real Worker + Durable Objects (miniflare, no mocks). The export
+ * reads the frozen Durable Objects (ADR-0014), which no route writes now, so the
+ * tests seed them through their own methods.
  */
-import { env, runInDurableObject, SELF } from "cloudflare:test";
+import { env, runInDurableObject } from "cloudflare:test";
 import { beforeAll, describe, expect, it } from "vitest";
 import type { ControlDO } from "../src/control-do";
 import { authExempt } from "../src/index";
 import type { SinkDO } from "../src/sink-do";
 import * as S from "../src/schemas";
+import { post } from "./support";
 
 const TABLES = ["samples", "collections", "collection_samples", "workflows", "jobs", "job_counts", "runs",
   "dead_letter", "daemons", "run_task_counts", "run_failed_tasks"];
-
-async function post(path: string, body: unknown) {
-  return SELF.fetch(`https://x${path}`, {
-    method: "POST",
-    headers: { "content-type": "application/json" },
-    body: JSON.stringify(body),
-  });
-}
 
 async function gunzipObject(key: string): Promise<string> {
   const obj = await env.STORE.get(key);
@@ -31,27 +26,29 @@ const controlStub = () => env.CONTROL.get(env.CONTROL.idFromName("v1"));
 const sinkStub = () => env.SINK.get(env.SINK.idFromName("v1"));
 
 beforeAll(async () => {
-  await post("/api/admin/reset", {});
-  await post("/api/workflows", {
-    workflow_id: "cmgd", version: "1.0.0", repository_url: "https://example.org/cmgd", revision: "main",
-    max_retries: 1, collections: ["c1"],
+  const batch = await runInDurableObject(controlStub(), async (i: ControlDO) => {
+    i.registerWorkflow({
+      workflow_id: "cmgd", version: "1.0.0", repository_url: "https://example.org/cmgd", revision: "main",
+      max_retries: 1, collections: ["c1"],
+    });
+    await i.registerSample({ sample_id: "sampleA", ncbi_accession: "SRR000001", collection: "c1" });
+    await i.registerSample({ sample_id: "sampleA", ncbi_accession: "SRR000001", collection: "c2" });
+    await i.registerSample({ sample_id: "sampleB", ncbi_accession: "SRR000002", collection: "c1" });
+    await i.registerSample({ sample_id: "sampleC", ncbi_accession: "SRR000003", collection: "c1" });
+    i.reconcileJobs();
+    const batch = i.claimBatch(1)!;
+    i.markSubmitted(batch.run_name);
+    i.markRunning(batch.run_name, "nf-1");
+    i.recordTask(batch.run_name, batch.jobs[0].sample_id, { process: "cmgd:FASTP", status: "COMPLETED" });
+    i.daemonHeartbeat({ agent_id: "login07:cmgd", hostname: "login07", workflow_id: "cmgd", mode: "slurm", batch_size: 10 });
+    return batch;
   });
-  await post("/api/samples", { sample_id: "sampleA", ncbi_accession: "SRR000001", collection: "c1" });
-  await post("/api/samples", { sample_id: "sampleA", ncbi_accession: "SRR000001", collection: "c2" });
-  await post("/api/samples", { sample_id: "sampleB", ncbi_accession: "SRR000002", collection: "c1" });
-  await post("/api/samples", { sample_id: "sampleC", ncbi_accession: "SRR000003", collection: "c1" });
-  await post("/api/admin/reconcile-jobs", {});
-  const batch = (await (await post("/api/dispatch/batch", { limit: 1 })).json()) as any;
-  await post("/api/dispatch/submitted", { run_name: batch.run_name });
-  const weblog = (event: string, extra: Record<string, unknown> = {}) =>
-    post("/telemetry", { runId: "nf-1", runName: batch.run_name, event, utcTime: new Date().toISOString(), ...extra });
-  await weblog("started");
-  await weblog("process_completed", { trace: { tag: batch.jobs[0].sample_id, process: "cmgd:FASTP", status: "COMPLETED" } });
-  await SELF.fetch("https://x/api/daemons/heartbeat", {
-    method: "PUT",
-    headers: { "content-type": "application/json" },
-    body: JSON.stringify({ agent_id: "login07:cmgd", hostname: "login07", workflow_id: "cmgd", mode: "slurm", batch_size: 10 }),
-  });
+  await runInDurableObject(sinkStub(), (sink: SinkDO) =>
+    sink.write({
+      run_name: batch.run_name, event: "process_completed", utc_time: new Date().toISOString(), source: "weblog",
+      process: "cmgd:FASTP", payload: {},
+    }),
+  );
 });
 
 describe("POST /admin/export", () => {
@@ -112,7 +109,9 @@ describe("SinkDO.flush", () => {
 
     const keys: string[] = [first!.key];
     for (let i = 0; i < 4; i++) {
-      await post("/telemetry", { runId: "nf-1", runName: "flush-probe", event: "started", utcTime: new Date().toISOString() });
+      await runInDurableObject(sinkStub(), (inst: SinkDO) =>
+        inst.write({ run_name: "flush-probe", event: "started", utc_time: new Date().toISOString(), source: "weblog", payload: {} }),
+      );
       const f = await runInDurableObject(sinkStub(), (inst: SinkDO) => inst.flush());
       keys.push(f!.key);
     }

@@ -24,7 +24,8 @@ help:
 	@echo "Data and dispatch"
 	@echo "  just seed          Register samples + workflow from ArtachoA_2021_sample.tsv."
 	@echo "  just daemon        Run nf-client daemon: claim+run batches until no pending jobs."
-	@echo "  just v2-local      Run the Worker on miniflare with short deadlines (no Cloudflare credentials)."
+	@echo "  just worker-db     Postgres on :55433 (nf_telemetry, nf_cf_test) for the Worker and its tests."
+	@echo "  just v2-local      Run the Worker on miniflare against worker-db (no Cloudflare credentials)."
 	@echo "  just pg-local      Throwaway Postgres + the Python API on :8000 for the contract suite."
 	@echo "  just contract      Run the HTTP contract suite (contract/) against a running v2-local or pg-local."
 	@echo "  just cmd-schema-pin <commit>   Re-pin the cMD data dictionary and regenerate cmd.yaml."
@@ -152,9 +153,22 @@ v2-import dir *flags:
 v2-replay before after events:
 	uv run python -m nextflow_telemetry.v2_replay {{before}} {{after}} {{events}}
 
+# Postgres for the Worker (#443): nf_telemetry (wrangler dev) and nf_cf_test (cf vitest),
+# both at the planetscale head, on 127.0.0.1:55433. Recreated on every run.
+worker-db:
+	docker rm -f nf-worker-pg >/dev/null 2>&1 || true
+	docker run -d --rm --name nf-worker-pg -e POSTGRES_PASSWORD=postgres -p 127.0.0.1:55433:5432 postgres:16-alpine
+	until docker exec nf-worker-pg pg_isready -U postgres -h 127.0.0.1 >/dev/null 2>&1; do sleep 1; done
+	for db in nf_telemetry nf_cf_test; do \
+	  docker exec nf-worker-pg createdb -U postgres $db && \
+	  SQLALCHEMY_URI=postgresql://postgres:postgres@127.0.0.1:55433/$db uv run alembic -n planetscale upgrade head; \
+	done
+
 # Local v2 for the contract suite (#372): miniflare, no Cloudflare credentials,
 # 6 s claim TTL and liveness, no catalog proxy. Same flags as .github/workflows/contract.yml.
-v2-local:
+# The timer tier waits for #444 (the cron deadline sweep): until then run it with an empty
+# clock, `just contract http://127.0.0.1:8787 contract-token ""` (just has no named recipe arguments).
+v2-local: worker-db
 	cd cf && npx wrangler dev --ip 127.0.0.1 --port 8787 \
 	  --var CLAIM_TTL_MINUTES:0.1 --var LIVENESS_MINUTES:0.1 --var CATALOG_URL: --var API_TOKEN:contract-token
 
@@ -171,7 +185,8 @@ pg-local:
 	uv run alembic upgrade head && uv run uvicorn nextflow_telemetry.main:app --host 127.0.0.1 --port 8000
 
 # HTTP contract suite against a running target; defaults match `just v2-local`.
-# An empty fast_clock leaves the timer tier skipped. Both v2-local and pg-local fire deadlines within 20 s.
+# An empty fast_clock leaves the timer tier skipped; just has no named recipe arguments, so pass all three
+# positionally. pg-local fires deadlines within 20 s. v2-local fires none until #444: pass "" there.
 contract url="http://127.0.0.1:8787" token="contract-token" fast_clock="20":
 	CONTRACT_BASE_URL={{url}} CONTRACT_TOKEN={{token}} CONTRACT_ALLOW_WRITES=1 CONTRACT_FAST_CLOCK_SECONDS={{fast_clock}} \
 	  uv run pytest contract -v

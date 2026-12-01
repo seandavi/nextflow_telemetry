@@ -380,7 +380,7 @@ cluster (one database per app — this app owns `nf_telemetry`). The migration o
 
 | Component | Service |
 |-----------|---------|
-| Control plane (v2) | Cloudflare Worker `nf-telemetry.seandavi.workers.dev`, deployed from `cf/` with `npm run deploy` (see [`cf/README.md`](cf/README.md)) |
+| Control plane (v2) | Cloudflare Worker `nf-telemetry.seandavi.workers.dev`, deployed from `cf/` at `fb84a98` (`npm run deploy` there) until M8 (#378); on main `npm run deploy` targets staging (see the deploy section of [`cf/README.md`](cf/README.md)) |
 | Catalog service | `nf_telemetry_api` container, Traefik route `nf-telemetry.cancerdatasci.org` |
 | Frontend | `nf_telemetry_frontend` container (nginx), Traefik route `cmgd.cancerdatasci.org` (Cloudflare-proxied); its API origin is the v2 Worker (`FRONTEND_API_URL`) |
 | Data tooling | `nf-etl` / `nf-meta` on the host ([nf-etl runbook](docs/etl-runbook.md)) |
