@@ -318,8 +318,7 @@ async def verify(engine: AsyncEngine, snapshot: Snapshot) -> dict[str, Any]:
     return report
 
 
-async def _run(snapshot_dir: Path, uri: str, replace: bool) -> dict[str, Any]:
-    snapshot = read_snapshot(snapshot_dir)
+async def _run(snapshot: Snapshot, uri: str, replace: bool) -> dict[str, Any]:
     engine = create_async_engine(uri)
     try:
         await import_snapshot(engine, snapshot, replace=replace)
@@ -341,11 +340,17 @@ def main(argv: list[str] | None = None) -> None:
         print("v2 import: set SQLALCHEMY_URI to the target PostgreSQL URI", file=sys.stderr)
         raise SystemExit(2)
     try:
-        report = asyncio.run(_run(args.snapshot_dir, _normalize_sqlalchemy_uri(uri), args.replace))
-    except (ValueError, OSError, TargetNotEmpty) as e:
+        snapshot = read_snapshot(args.snapshot_dir)  # local files only: their errors name a path, not the database
+    except (ValueError, OSError) as e:
         print(f"v2 import: {e}", file=sys.stderr)
         raise SystemExit(2)
-    except SQLAlchemyError:
+    try:
+        report = asyncio.run(_run(snapshot, _normalize_sqlalchemy_uri(uri), args.replace))
+    except TargetNotEmpty as e:
+        print(f"v2 import: {e}", file=sys.stderr)
+        raise SystemExit(2)
+    except (SQLAlchemyError, OSError):
+        # Never the exception text: asyncpg's connect errors name the host, and this repo is public.
         print("v2 import: database operation failed; check connectivity and migrations", file=sys.stderr)
         raise SystemExit(2)
     print(json.dumps(report, indent=2, default=str))

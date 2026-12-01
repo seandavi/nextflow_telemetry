@@ -5,6 +5,7 @@ import asyncio
 import copy
 import gzip
 import json
+import socket
 from datetime import datetime, timezone
 from pathlib import Path
 
@@ -354,3 +355,25 @@ def test_main_requires_database_uri(export_dir, monkeypatch):
     with pytest.raises(SystemExit) as exit_info:
         v2_import.main([str(export_dir)])
     assert exit_info.value.code == 2
+
+
+def test_main_hides_database_url(export_dir, monkeypatch, capsys):
+    with socket.socket() as s:  # a port nothing listens on
+        s.bind(("127.0.0.1", 0))
+        port = s.getsockname()[1]
+    monkeypatch.setenv("SQLALCHEMY_URI", f"postgresql://operator:hunter2secret@127.0.0.1:{port}/nf_telemetry")
+    with pytest.raises(SystemExit) as exit_info:
+        v2_import.main([str(export_dir)])
+    out = capsys.readouterr()
+    assert exit_info.value.code == 2
+    for stream in (out.out, out.err):
+        assert "hunter2secret" not in stream and "127.0.0.1" not in stream and "operator" not in stream
+    assert "database operation failed" in out.err
+
+
+def test_main_reports_missing_export_directory(tmp_path, monkeypatch, capsys):
+    monkeypatch.setenv("SQLALCHEMY_URI", "postgresql://u:p@127.0.0.1:1/db")
+    with pytest.raises(SystemExit) as exit_info:
+        v2_import.main([str(tmp_path / "nope")])
+    assert exit_info.value.code == 2
+    assert "manifest.json" in capsys.readouterr().err

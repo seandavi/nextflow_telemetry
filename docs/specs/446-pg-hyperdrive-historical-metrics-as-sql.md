@@ -101,9 +101,11 @@ are posted on #446.
 7. **Latency is measured on the shared `cdsci` cluster** (`PS_40_AWS_ARM`), not PS-5. That is
    where #442 provisioned `nf_telemetry`.
 8. **`v2_replay.py` changes by a few lines, and `tests/test_v2_replay.py` doesn't change.**
-   `import_snapshot` no longer writes the cursor or the two `pg_main`-only tables. So
-   `replay()` resets them itself, right after `import_snapshot`, and its report stays the
-   same. This keeps the comment's intent ("stay as they are on the `pg_main` chain") while
+   `import_snapshot` no longer writes the cursor. So `replay()` resets `ingest_cursor`
+   itself, right after `import_snapshot`, and its report stays the same. With `replace`,
+   `import_snapshot` also truncates whichever of `run_task_counts`/`run_failed_tasks` exist
+   in the target (checked with `to_regclass`), because on `pg_main` they reference `runs`
+   and TRUNCATE refuses without them. This keeps the comment's intent ("stay as they are on the `pg_main` chain") while
    breaking its letter.
 9. **The backfill also fills `runs.started_payload`/`completed_payload`.** The issue says
    "load into `task_events`". The #442 data model keeps those payloads because "without the
@@ -491,10 +493,13 @@ The helpers:
 - It prints one JSON report: `{result: asdict(BackfillResult), task_events_before,
   task_events_after, inserted: after - before, not_inserted: task_lines - inserted,
   table: table_report}`, and exits 0.
-- `ValueError` and `OSError` print `history backfill: <message>` to stderr and exit 2.
-  `SQLAlchemyError` prints the fixed `history backfill: database operation failed; check
-  connectivity and migrations` and exits 2, never the exception text (`v2_import`'s
-  pattern; the repo is public, see Design §7).
+- `ValueError` and `ObstoreError` print `history backfill: <message>` to stderr and exit 2.
+  `SQLAlchemyError` and `OSError` print the fixed `history backfill: database operation
+  failed; check connectivity and migrations` and exit 2, never the exception text:
+  asyncpg's connect errors are `OSError`s that name the host, and the repo is public (see
+  Design §7). `v2_import.main` does the same; it reads the snapshot first, so a missing or
+  bad export directory prints its own message (`ValueError`/`OSError` from local files),
+  and `TargetNotEmpty` prints its text.
 - `not_inserted` counts duplicates plus rows already present. It is the Departure 6 figure.
 
 ### 6. Python: `v2_import` on the PlanetScale baseline
@@ -517,12 +522,12 @@ The helpers:
   the GSM URL's `sslmode`/`sslrootcert` work (#442).
 
 `src/nextflow_telemetry/v2_replay.py`, in `replay()` (Departure 8): right after
-`import_snapshot(engine, before, replace=True)`, add one `engine.begin()` block that:
-- runs `truncate run_task_counts, run_failed_tasks`;
+`import_snapshot(engine, before, replace=True)`, add one `engine.begin()` block that resets the cursor:
 - deletes the `ingest_cursor` row for `event_ingest.EVENTS_STREAM`;
 - inserts `before.manifest["events_cursor"]` into `ingest_cursor` when it isn't `None`.
 
-That is what `import_snapshot` used to do on that path. `AFTER`'s cursor check stays.
+That is what `import_snapshot` used to do on that path. The two `pg_main`-only tables are
+truncated inside `import_snapshot` itself (Departure 8). `AFTER`'s cursor check stays.
 
 ### 7. `.github/workflows/ops.yml`
 
