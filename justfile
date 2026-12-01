@@ -166,7 +166,8 @@ worker-db:
 
 # Local v2 for the contract suite (#372): miniflare, no Cloudflare credentials,
 # 6 s claim TTL and liveness, no catalog proxy. Same flags as .github/workflows/contract.yml.
-# The timer tier waits for #444 (the cron deadline sweep): run `just contract fast_clock=`.
+# The timer tier waits for #444 (the cron deadline sweep): until then run it with an empty
+# clock, `just contract http://127.0.0.1:8787 contract-token ""` (just has no named recipe arguments).
 v2-local: worker-db
 	cd cf && npx wrangler dev --ip 127.0.0.1 --port 8787 \
 	  --var CLAIM_TTL_MINUTES:0.1 --var LIVENESS_MINUTES:0.1 --var CATALOG_URL: --var API_TOKEN:contract-token

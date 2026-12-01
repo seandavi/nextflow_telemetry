@@ -2,8 +2,8 @@
  * Postgres through Hyperdrive (ADR-0014): the connection, the transaction wrapper and the
  * coercions that turn untrusted event values into column values.
  *
- * Hyperdrive pools in transaction mode, so nothing here (or anywhere in src/) may use named
- * prepared statements, SET, advisory locks, LISTEN or temp tables.
+ * Hyperdrive pools in transaction mode, so nothing here (or anywhere in src/) may keep session
+ * state: no named prepared statements, session settings, session locks, notifications or temp tables.
  */
 import { Client, types } from "pg";
 import type { Env } from "./types";
