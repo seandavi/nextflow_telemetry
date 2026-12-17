@@ -178,7 +178,10 @@ async def import_snapshot(engine: AsyncEngine, snapshot: Snapshot, *, replace: b
        Otherwise, if any of those tables has a row, raise TargetNotEmpty.
     2. Insert to_pg_rows() in IMPORT_TABLES order, then readset_runs, each via
        con.execute(insert(table), chunk) in INSERT_CHUNK chunks.
-    3. Reset each SERIAL_TABLES sequence (SQL below)."""
+    3. Reset each SERIAL_TABLES sequence (SQL below).
+    4. On the PlanetScale chain, set deadline_sweep.last_swept_at to the export time, so the
+       Worker's first sweep pushes every imported deadline out by the switchover gap (outage
+       grace, #444) instead of failing every run whose liveness deadline lapsed meanwhile."""
     rows = to_pg_rows(snapshot)
     order = (*IMPORT_TABLES, "readset_runs")
     async with engine.begin() as con:
@@ -201,6 +204,11 @@ async def import_snapshot(engine: AsyncEngine, snapshot: Snapshot, *, replace: b
                 f" greatest(cast(:hw as bigint), (select coalesce(max(id), 0) from {name}), 1),"
                 f" greatest(cast(:hw as bigint), (select coalesce(max(id), 0) from {name})) > 0)"),
                 {"t": name, "hw": snapshot.manifest["sequences"].get(name, 0)})
+        if (await con.execute(text("select to_regclass('deadline_sweep')"))).scalar() is not None:
+            await con.execute(
+                text("insert into deadline_sweep (id, last_swept_at) values (1, :t)"
+                     " on conflict (id) do update set last_swept_at = excluded.last_swept_at"),
+                {"t": datetime.fromisoformat(snapshot.manifest["exported_at"].replace("Z", "+00:00"))})
 
 
 def _dump(row: dict[str, Any]) -> str:

@@ -329,6 +329,8 @@ def test_import_into_planetscale_chain(db_url, export_dir):
     assert report["clean"], report["failures"]
     assert "events_cursor" not in report
     assert sql(url, "select count(*) from jobs")[0][0] == 6
+    # The switchover gap counts as an outage from the export time (#444 grace, #378).
+    assert sql(url, "select last_swept_at from deadline_sweep") == [(datetime.fromisoformat(T.replace("Z", "+00:00")),)]
 
 
 # --- CLI --------------------------------------------------------------------
