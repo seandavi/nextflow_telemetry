@@ -1087,9 +1087,9 @@ export class ControlStore {
     await this.db.query(
       `insert into task_events (run_name, run_id, sample_id, task_id, task_hash, event, utc_time, process, name, status,
                                 attempt, exit_code, error_action, realtime_ms, requested_cpus, requested_memory_bytes,
-                                requested_time_ms, pct_cpu, pct_mem, peak_rss, read_bytes, write_bytes, rchar, wchar, raw)
+                                requested_time_ms, pct_cpu, pct_mem, peak_rss, read_bytes, write_bytes, rchar, wchar)
        values ($1, $2, $3, $4, $5, $6, coalesce($7::timestamptz, now()), $8, $9, $10, $11, $12, $13, $14, $15, $16,
-               $17, $18, $19, $20, $21, $22, $23, $24, $25::jsonb)
+               $17, $18, $19, $20, $21, $22, $23, $24)
        on conflict (run_name, task_id, event) do nothing`,
       [
         runName,
@@ -1116,7 +1116,6 @@ export class ControlStore {
         pgFloat(trace.write_bytes),
         pgFloat(trace.rchar),
         pgFloat(trace.wchar),
-        pgJson(body),
       ],
     );
   }

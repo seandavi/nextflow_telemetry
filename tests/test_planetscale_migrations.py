@@ -51,7 +51,7 @@ def baseline_url(db_asyncpg_url: str) -> str:
 def test_baseline_tables(baseline_url: str) -> None:
     async def check(con: AsyncConnection) -> None:
         assert await _table_names(con) == BASELINE_TABLES
-        assert await _all(con, "select version_num from alembic_version") == [("c2d9e4f1",)]
+        assert await _all(con, "select version_num from alembic_version") == [("d4e1a7b3",)]
 
     _with_connection(baseline_url, check)
 
@@ -126,8 +126,8 @@ def test_kept_tables_match_pg_main_chain(db_asyncpg_url: str, baseline_url: str)
 def test_task_events_storage(baseline_url: str) -> None:
     async def check(con: AsyncConnection) -> None:
         assert await _all(con, """
-            select attcompression::text from pg_attribute
-             where attrelid = 'task_events'::regclass and attname = 'raw'""") == [("l",)]
+            select 1 from pg_attribute
+             where attrelid = 'task_events'::regclass and attname = 'raw' and not attisdropped""") == []
         reloptions = (await _all(con, "select reloptions from pg_class where oid = 'task_events'::regclass"))[0][0]
         assert "toast_tuple_target=256" in reloptions
         assert await _all(con, """

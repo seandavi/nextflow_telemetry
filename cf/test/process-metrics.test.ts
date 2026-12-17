@@ -184,16 +184,4 @@ describe("historical routes over task_events", () => {
     expect((await body("/api/cohorts/CohortX/failures?process=P:X")).json).toMatchObject({ collection_id: "CohortX", process: "P:X" });
   });
 
-  it("never reads raw", async () => {
-    await seedRuns();
-    await seedCohorts();
-    for (const e of fixture.events.filter((e) => e.source === "weblog")) {
-      await SELF.fetch("https://x/telemetry", { method: "POST", body: JSON.stringify(e.payload) });
-    }
-    const all = async () => Promise.all(fixture.requests.map(async (p) => [p, normalize((await body(p)).json)]));
-    const before = await all();
-    await sql(`update task_events set raw = null`);
-    expect(await all()).toEqual(before);
-    for (const [, json] of before) expect(json).toBeTruthy();
-  });
 });

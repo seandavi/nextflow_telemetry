@@ -1,6 +1,6 @@
 /**
  * The historical tier's SQL over task_events (ADR-0014 §5, #446), ported from the Python
- * `services/process_metrics.py`. Reads only, never selects `raw`, and keeps no session
+ * `services/process_metrics.py`. Reads only and keeps no session
  * state (see db.ts). Departures from the Python reference are listed in
  * docs/specs/446-pg-hyperdrive-historical-metrics-as-sql.md.
  */
@@ -131,7 +131,6 @@ function filterSql(f: HistoryFilter, params: unknown[], cols: FilterColumns): st
 
 /**
  * Python's `task_executions`: one row per process_completed event, with the run's workflow.
- * Explicit columns, never `te.*`: a CTE referenced twice is materialized and would detoast `raw`.
  */
 function taskRelation(f: HistoryFilter, params: unknown[], extra = (_params: unknown[]) => ""): string {
   const filter = filterSql(f, params, TASK_COLS);

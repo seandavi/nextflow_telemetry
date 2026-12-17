@@ -48,7 +48,7 @@ describe("task_events", () => {
     expect(rows.map((r) => [r.task_id, r.status, r.attempt])).toEqual([["1", "FAILED", 1], ["2", "COMPLETED", 2]]);
   });
 
-  it("keeps the trace values in typed columns and the posted body in raw", async () => {
+  it("keeps the trace values in typed columns", async () => {
     const body = {
       runId: "nf-uuid-1", runName: name, event: "process_completed", utcTime: "2026-12-01T01:02:03.000Z",
       trace: trace(7, {
@@ -65,7 +65,7 @@ describe("task_events", () => {
       pct_cpu: 99.5, pct_mem: 12.25, peak_rss: 1024, read_bytes: 10, write_bytes: 20, rchar: 30, wchar: 40,
     });
     expect(row.utc_time.toISOString()).toBe("2026-12-01T01:02:03.000Z");
-    expect(row.raw).toEqual(body);
+    expect(row).not.toHaveProperty("raw");
   });
 
   it("stores nothing for a trace without task_id, but its MARK_COMPLETE still completes the job", async () => {
