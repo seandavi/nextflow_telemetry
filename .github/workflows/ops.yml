@@ -1,11 +1,20 @@
 name: ops
 # Operator jobs against the PlanetScale databases (ADR-0014 §8). onclappc02 can't reach
-# PlanetScale on 5432/6432, so this is the only path. #446 adds the v2-import and
-# history-backfill tasks.
+# PlanetScale on 5432/6432, so this is the only path. Tasks:
+#   migrate           alembic -n planetscale upgrade head
+#   v2-import         load a ControlDO export (POST /admin/export) with v2_import (#446)
+#   history-backfill  load the R2 event log into task_events with history_backfill (#446)
+# The R2 fetch and the database load are separate steps: the fetch steps get the R2 keys and
+# no database URL, the load steps the database URL and no R2 keys.
 #
 # Requires repo secrets GCP_WORKLOAD_IDENTITY_PROVIDER and GCP_SERVICE_ACCOUNT
 # (monode apps/github_actions, SA nf-telemetry-gha: secretAccessor on the two
-# cdsci-nf-telemetry-*database-url secrets only).
+# cdsci-nf-telemetry-*database-url secrets). v2-import and history-backfill also need
+# secretAccessor on the three cdsci-r2-* secrets, which is an operator grant that has not
+# been made (spec #446, Rollout 1): until it is, they fail at the `r2` step.
+#
+# The repo is public, so logs and inputs are public. No input carries a credential; the two
+# free strings (export_id, after_key) are validated against fixed patterns before use.
 on:
   workflow_dispatch:
     inputs:
@@ -14,6 +23,23 @@ on:
         type: choice
         options: [staging, production]
         default: staging
+      task:
+        description: Task
+        type: choice
+        options: [migrate, v2-import, history-backfill]
+        default: migrate
+      export_id:
+        description: "v2-import: export id from POST /admin/export (e.g. 20261201T120000000Z)"
+        type: string
+        default: ""
+      replace:
+        description: "v2-import: truncate the control-plane tables first (refused on production)"
+        type: boolean
+        default: false
+      after_key:
+        description: "history-backfill: resume after this telemetry/events/ key"
+        type: string
+        default: ""
 permissions:
   contents: read
   id-token: write
@@ -21,9 +47,10 @@ concurrency:
   group: ops-${{ inputs.target }}
   cancel-in-progress: false
 jobs:
-  migrate:
+  ops:
+    name: ${{ inputs.task }} (${{ inputs.target }})
     runs-on: ubuntu-latest
-    timeout-minutes: 15
+    timeout-minutes: 420
     steps:
       - uses: actions/checkout@v4
       - uses: google-github-actions/auth@v3
@@ -35,12 +62,79 @@ jobs:
         with:
           secrets: |-
             url:cdsci-infra/${{ inputs.target == 'production' && 'cdsci-nf-telemetry-database-url' || 'cdsci-nf-telemetry-staging-database-url' }}
+      - id: r2
+        if: inputs.task != 'migrate'
+        uses: google-github-actions/get-secretmanager-secrets@v3
+        with:
+          secrets: |-
+            account_id:cdsci-infra/cdsci-r2-account-id
+            access_key_id:cdsci-infra/cdsci-r2-access-key-id
+            secret_access_key:cdsci-infra/cdsci-r2-secret-access-key
       - uses: astral-sh/setup-uv@v10.3.3
       - run: uv sync --frozen
       - name: alembic upgrade head
+        if: inputs.task == 'migrate'
+        timeout-minutes: 15
         env:
           SQLALCHEMY_URI: ${{ steps.db.outputs.url }}
           PGSSLROOTCERT: /etc/ssl/certs/ca-certificates.crt
         run: |
           uv run --frozen alembic -n planetscale upgrade head
           uv run --frozen alembic -n planetscale current
+      - name: fetch export
+        if: inputs.task == 'v2-import'
+        timeout-minutes: 10
+        env:
+          EXPORT_ID: ${{ inputs.export_id }}
+          AWS_ACCESS_KEY_ID: ${{ steps.r2.outputs.access_key_id }}
+          AWS_SECRET_ACCESS_KEY: ${{ steps.r2.outputs.secret_access_key }}
+          R2_ACCOUNT_ID: ${{ steps.r2.outputs.account_id }}
+          AWS_DEFAULT_REGION: auto
+          # The settings Cloudflare documents for aws-cli 2.23 and later.
+          AWS_REQUEST_CHECKSUM_CALCULATION: when_required
+          AWS_RESPONSE_CHECKSUM_VALIDATION: when_required
+        run: |
+          [[ "$EXPORT_ID" =~ ^[0-9]{8}T[0-9]{9}Z$ ]] || { echo "export_id must look like 20261201T120000000Z" >&2; exit 2; }
+          aws --version
+          aws s3 cp --recursive --only-show-errors --endpoint-url "https://$R2_ACCOUNT_ID.r2.cloudflarestorage.com" \
+            "s3://nf-telemetry/exports/$EXPORT_ID/" "$RUNNER_TEMP/export/"
+          test -f "$RUNNER_TEMP/export/manifest.json"
+      - name: v2 import
+        if: inputs.task == 'v2-import'
+        timeout-minutes: 30
+        env:
+          SQLALCHEMY_URI: ${{ steps.db.outputs.url }}
+          PGSSLROOTCERT: /etc/ssl/certs/ca-certificates.crt
+          REPLACE: ${{ inputs.replace }}
+          TARGET: ${{ inputs.target }}
+        run: |
+          if [ "$REPLACE" = true ] && [ "$TARGET" = production ]; then echo "refusing --replace on production" >&2; exit 2; fi
+          args=()
+          if [ "$REPLACE" = true ]; then args+=(--replace); fi
+          uv run --frozen python -m nextflow_telemetry.v2_import "$RUNNER_TEMP/export" "${args[@]}"
+      - name: fetch events
+        if: inputs.task == 'history-backfill'
+        timeout-minutes: 90
+        env:
+          AWS_ACCESS_KEY_ID: ${{ steps.r2.outputs.access_key_id }}
+          AWS_SECRET_ACCESS_KEY: ${{ steps.r2.outputs.secret_access_key }}
+          R2_ACCOUNT_ID: ${{ steps.r2.outputs.account_id }}
+          AWS_DEFAULT_REGION: auto
+          AWS_REQUEST_CHECKSUM_CALCULATION: when_required
+          AWS_RESPONSE_CHECKSUM_VALIDATION: when_required
+        run: |
+          aws --version
+          aws s3 sync --only-show-errors --endpoint-url "https://$R2_ACCOUNT_ID.r2.cloudflarestorage.com" \
+            s3://nf-telemetry/telemetry/events/ "$RUNNER_TEMP/events/telemetry/events/"
+          echo "objects: $(find "$RUNNER_TEMP/events" -name '*.ndjson.gz' | wc -l)"
+      - name: history backfill
+        if: inputs.task == 'history-backfill'
+        timeout-minutes: 300
+        env:
+          SQLALCHEMY_URI: ${{ steps.db.outputs.url }}
+          PGSSLROOTCERT: /etc/ssl/certs/ca-certificates.crt
+          AFTER_KEY: ${{ inputs.after_key }}
+        run: |
+          [[ -z "$AFTER_KEY" || "$AFTER_KEY" =~ ^telemetry/events/dt=[0-9]{4}-[0-9]{2}-[0-9]{2}/[0-9]{6}-[0-9a-f]{8}\.ndjson\.gz$ ]] \
+            || { echo "after_key must be a telemetry/events/ object key" >&2; exit 2; }
+          uv run --frozen python -m nextflow_telemetry.history_backfill "$RUNNER_TEMP/events" ${AFTER_KEY:+--after "$AFTER_KEY"}

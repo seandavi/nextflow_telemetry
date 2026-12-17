@@ -48,9 +48,9 @@ Plus a third, in-progress implementation:
   Objects + R2 instead of FastAPI + Postgres. **Live**: clusters and
   `cmgd.cancerdatasci.org` use it (`https://nf-telemetry.seandavi.workers.dev`; routes work with or
   without `/api`); the v1 FastAPI container no longer runs orchestration but still
-  backs the Worker's historical-tier routes via `CATALOG_URL` (ADR-0009), so keep it up
-  (#193 phases track its retirement). See `cf/README.md` for what is and isn't implemented (the
-  historical `/metrics/processes/*` tier and `/submissions` are not) and for the
+  serves the production Worker's historical-tier routes until the M8 deploy (ADR-0014); the
+  Worker has the historical tier as SQL over `task_events` (#446). See `cf/README.md` for what is and isn't implemented
+  (`/submissions` is not) and for the
   places where it deliberately diverges from the v2 spec. TypeScript, `npm test`.
 
 ### Server layout

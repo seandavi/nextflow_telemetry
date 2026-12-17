@@ -1,0 +1,1135 @@
+{
+ "/cohorts/CohortX/failures?process=cmgd:FASTP&limit=1000": {
+  "collection_id": "CohortX",
+  "process": "cmgd:FASTP",
+  "rows": [
+   {
+    "attempt": 1,
+    "exit_code": "137",
+    "run_name": "run-a",
+    "sample_id": "s2",
+    "status": "FAILED",
+    "task_hash": "04/abcdef",
+    "task_name": "cmgd:FASTP (s2)",
+    "utc_time": "2026-11-02T01:00:00.000Z"
+   }
+  ]
+ },
+ "/cohorts/CohortX/failures?process=cmgd:FASTP&limit=1000&all_workflows=true": {
+  "collection_id": "CohortX",
+  "process": "cmgd:FASTP",
+  "rows": [
+   {
+    "attempt": 1,
+    "exit_code": "1",
+    "run_name": "run-b",
+    "sample_id": "s1",
+    "status": "FAILED",
+    "task_hash": "01/abcdef",
+    "task_name": "cmgd:FASTP (s1)",
+    "utc_time": "2026-11-02T05:00:00.000Z"
+   },
+   {
+    "attempt": 1,
+    "exit_code": "137",
+    "run_name": "run-a",
+    "sample_id": "s2",
+    "status": "FAILED",
+    "task_hash": "04/abcdef",
+    "task_name": "cmgd:FASTP (s2)",
+    "utc_time": "2026-11-02T01:00:00.000Z"
+   }
+  ]
+ },
+ "/metrics/processes/failure-signatures?since=2026-11-01T00:00:00Z&until=2026-11-05T00:00:00Z&limit=1000": {
+  "rows": [
+   {
+    "error_action": "FINISH",
+    "exit_code": "1",
+    "failures": 1,
+    "process": "cmgd:FASTP"
+   },
+   {
+    "error_action": "FINISH",
+    "exit_code": "1",
+    "failures": 2,
+    "process": "cmgd:KRAKEN"
+   },
+   {
+    "error_action": "RETRY",
+    "exit_code": "137",
+    "failures": 1,
+    "process": "cmgd:FASTP"
+   },
+   {
+    "error_action": "RETRY",
+    "exit_code": "137",
+    "failures": 1,
+    "process": "cmgd:KRAKEN"
+   },
+   {
+    "error_action": "RETRY",
+    "exit_code": "137",
+    "failures": 2,
+    "process": "cmgd:ALIGN"
+   },
+   {
+    "error_action": "RETRY",
+    "exit_code": "<null>",
+    "failures": 1,
+    "process": "cmgd:ALIGN"
+   },
+   {
+    "error_action": null,
+    "exit_code": "143",
+    "failures": 1,
+    "process": "cmgd:FASTP"
+   }
+  ],
+  "window_days": null
+ },
+ "/metrics/processes/failures?since=2026-11-01T00:00:00Z&until=2026-11-05T00:00:00Z&min_samples=1&limit=500": {
+  "rows": [
+   {
+    "failed": 0,
+    "failure_pct": 0.0,
+    "modal_error_action": null,
+    "modal_failure_exit_code": null,
+    "process": "cmgd:ALIGN_FINISHED",
+    "success": 1,
+    "total_completed": 1
+   },
+   {
+    "failed": 0,
+    "failure_pct": 0.0,
+    "modal_error_action": null,
+    "modal_failure_exit_code": null,
+    "process": "cmgd:MARK_COMPLETE",
+    "success": 1,
+    "total_completed": 1
+   },
+   {
+    "failed": 3,
+    "failure_pct": 42.86,
+    "modal_error_action": "FINISH",
+    "modal_failure_exit_code": "1",
+    "process": "cmgd:FASTP",
+    "success": 4,
+    "total_completed": 7
+   },
+   {
+    "failed": 3,
+    "failure_pct": 75.0,
+    "modal_error_action": "FINISH",
+    "modal_failure_exit_code": "1",
+    "process": "cmgd:KRAKEN",
+    "success": 1,
+    "total_completed": 4
+   },
+   {
+    "failed": 3,
+    "failure_pct": 75.0,
+    "modal_error_action": "RETRY",
+    "modal_failure_exit_code": "137",
+    "process": "cmgd:ALIGN",
+    "success": 1,
+    "total_completed": 4
+   }
+  ],
+  "window_days": null
+ },
+ "/metrics/processes/failures?since=2026-11-01T00:00:00Z&until=2026-11-05T00:00:00Z&min_samples=1&limit=500&workflow_version=2.2.1": {
+  "rows": [
+   {
+    "failed": 0,
+    "failure_pct": 0.0,
+    "modal_error_action": null,
+    "modal_failure_exit_code": null,
+    "process": "cmgd:ALIGN_FINISHED",
+    "success": 1,
+    "total_completed": 1
+   },
+   {
+    "failed": 0,
+    "failure_pct": 0.0,
+    "modal_error_action": null,
+    "modal_failure_exit_code": null,
+    "process": "cmgd:MARK_COMPLETE",
+    "success": 1,
+    "total_completed": 1
+   },
+   {
+    "failed": 1,
+    "failure_pct": 50.0,
+    "modal_error_action": "FINISH",
+    "modal_failure_exit_code": "1",
+    "process": "cmgd:KRAKEN",
+    "success": 1,
+    "total_completed": 2
+   },
+   {
+    "failed": 2,
+    "failure_pct": 50.0,
+    "modal_error_action": "RETRY",
+    "modal_failure_exit_code": "137",
+    "process": "cmgd:FASTP",
+    "success": 2,
+    "total_completed": 4
+   },
+   {
+    "failed": 2,
+    "failure_pct": 66.67,
+    "modal_error_action": "RETRY",
+    "modal_failure_exit_code": "137",
+    "process": "cmgd:ALIGN",
+    "success": 1,
+    "total_completed": 3
+   }
+  ],
+  "window_days": null
+ },
+ "/metrics/processes/resources-by-attempt?since=2026-11-01T00:00:00Z&until=2026-11-05T00:00:00Z&min_samples=1&limit=1000": {
+  "rows": [
+   {
+    "attempt": 1,
+    "avg_cpu_efficiency_pct": 200.0,
+    "avg_memory_efficiency_pct": 25.0,
+    "avg_pct_cpu": 400.0,
+    "avg_pct_mem": 1.5,
+    "avg_peak_rss_gb": 1.0,
+    "avg_read_gb": 1.0,
+    "avg_requested_cpus": 2.0,
+    "avg_requested_memory_gb": 4.0,
+    "avg_requested_time_min": 1440.0,
+    "avg_write_gb": 1.0,
+    "failed": 0,
+    "p95_pct_cpu": 400.0,
+    "p95_pct_mem": 1.5,
+    "p95_peak_rss_gb": 1.0,
+    "process": "cmgd:ALIGN_FINISHED",
+    "rows": 1,
+    "success": 1
+   },
+   {
+    "attempt": 1,
+    "avg_cpu_efficiency_pct": 46.26,
+    "avg_memory_efficiency_pct": 38.54,
+    "avg_pct_cpu": 370.1,
+    "avg_pct_mem": 1.5,
+    "avg_peak_rss_gb": 6.17,
+    "avg_read_gb": 1.0,
+    "avg_requested_cpus": 8.0,
+    "avg_requested_memory_gb": 16.0,
+    "avg_requested_time_min": 1440.0,
+    "avg_write_gb": 1.0,
+    "failed": 3,
+    "p95_pct_cpu": 400.0,
+    "p95_pct_mem": 1.5,
+    "p95_peak_rss_gb": 13.75,
+    "process": "cmgd:FASTP",
+    "rows": 6,
+    "success": 3
+   },
+   {
+    "attempt": 1,
+    "avg_cpu_efficiency_pct": 50.0,
+    "avg_memory_efficiency_pct": 137.5,
+    "avg_pct_cpu": 400.0,
+    "avg_pct_mem": 1.5,
+    "avg_peak_rss_gb": 11.5,
+    "avg_read_gb": 1.0,
+    "avg_requested_cpus": 8.0,
+    "avg_requested_memory_gb": 9.0,
+    "avg_requested_time_min": 1440.0,
+    "avg_write_gb": 1.0,
+    "failed": 2,
+    "p95_pct_cpu": 400.0,
+    "p95_pct_mem": 1.5,
+    "p95_peak_rss_gb": 19.15,
+    "process": "cmgd:ALIGN",
+    "rows": 2,
+    "success": 0
+   },
+   {
+    "attempt": 1,
+    "avg_cpu_efficiency_pct": 75.0,
+    "avg_memory_efficiency_pct": 79.17,
+    "avg_pct_cpu": 300.0,
+    "avg_pct_mem": 2.08,
+    "avg_peak_rss_gb": 6.33,
+    "avg_read_gb": 1.0,
+    "avg_requested_cpus": 4.0,
+    "avg_requested_memory_gb": 8.0,
+    "avg_requested_time_min": 1440.0,
+    "avg_write_gb": 1.0,
+    "failed": 2,
+    "p95_pct_cpu": 400.0,
+    "p95_pct_mem": 3.08,
+    "p95_peak_rss_gb": 8.7,
+    "process": "cmgd:KRAKEN",
+    "rows": 3,
+    "success": 1
+   },
+   {
+    "attempt": 1,
+    "avg_cpu_efficiency_pct": null,
+    "avg_memory_efficiency_pct": null,
+    "avg_pct_cpu": null,
+    "avg_pct_mem": null,
+    "avg_peak_rss_gb": null,
+    "avg_read_gb": null,
+    "avg_requested_cpus": null,
+    "avg_requested_memory_gb": null,
+    "avg_requested_time_min": null,
+    "avg_write_gb": null,
+    "failed": 0,
+    "p95_pct_cpu": null,
+    "p95_pct_mem": null,
+    "p95_peak_rss_gb": null,
+    "process": "cmgd:MARK_COMPLETE",
+    "rows": 1,
+    "success": 1
+   },
+   {
+    "attempt": 2,
+    "avg_cpu_efficiency_pct": 100.0,
+    "avg_memory_efficiency_pct": 50.0,
+    "avg_pct_cpu": 400.0,
+    "avg_pct_mem": 1.5,
+    "avg_peak_rss_gb": 4.0,
+    "avg_read_gb": 1.0,
+    "avg_requested_cpus": 4.0,
+    "avg_requested_memory_gb": 8.0,
+    "avg_requested_time_min": 1440.0,
+    "avg_write_gb": 1.0,
+    "failed": 1,
+    "p95_pct_cpu": 400.0,
+    "p95_pct_mem": 1.5,
+    "p95_peak_rss_gb": 4.0,
+    "process": "cmgd:KRAKEN",
+    "rows": 1,
+    "success": 0
+   },
+   {
+    "attempt": 2,
+    "avg_cpu_efficiency_pct": 50.0,
+    "avg_memory_efficiency_pct": 12.5,
+    "avg_pct_cpu": 800.0,
+    "avg_pct_mem": 2.5,
+    "avg_peak_rss_gb": 4.0,
+    "avg_read_gb": 1.0,
+    "avg_requested_cpus": 16.0,
+    "avg_requested_memory_gb": 32.0,
+    "avg_requested_time_min": 1440.0,
+    "avg_write_gb": 1.0,
+    "failed": 0,
+    "p95_pct_cpu": 800.0,
+    "p95_pct_mem": 2.5,
+    "p95_peak_rss_gb": 4.0,
+    "process": "cmgd:FASTP",
+    "rows": 1,
+    "success": 1
+   },
+   {
+    "attempt": 2,
+    "avg_cpu_efficiency_pct": 50.0,
+    "avg_memory_efficiency_pct": 125.0,
+    "avg_pct_cpu": 400.0,
+    "avg_pct_mem": 1.5,
+    "avg_peak_rss_gb": 5.0,
+    "avg_read_gb": 1.0,
+    "avg_requested_cpus": 8.0,
+    "avg_requested_memory_gb": 4.0,
+    "avg_requested_time_min": 1440.0,
+    "avg_write_gb": 1.0,
+    "failed": 1,
+    "p95_pct_cpu": 400.0,
+    "p95_pct_mem": 1.5,
+    "p95_peak_rss_gb": 5.0,
+    "process": "cmgd:ALIGN",
+    "rows": 1,
+    "success": 0
+   },
+   {
+    "attempt": 3,
+    "avg_cpu_efficiency_pct": 50.0,
+    "avg_memory_efficiency_pct": 75.0,
+    "avg_pct_cpu": 400.0,
+    "avg_pct_mem": 1.5,
+    "avg_peak_rss_gb": 6.0,
+    "avg_read_gb": 1.0,
+    "avg_requested_cpus": 8.0,
+    "avg_requested_memory_gb": 8.0,
+    "avg_requested_time_min": 1440.0,
+    "avg_write_gb": 1.0,
+    "failed": 0,
+    "p95_pct_cpu": 400.0,
+    "p95_pct_mem": 1.5,
+    "p95_peak_rss_gb": 6.0,
+    "process": "cmgd:ALIGN",
+    "rows": 1,
+    "success": 1
+   }
+  ],
+  "window_days": null
+ },
+ "/metrics/processes/retries?since=2026-11-01T00:00:00Z&until=2026-11-05T00:00:00Z&min_samples=1&limit=500": {
+  "by_attempt": [
+   {
+    "attempt": 1,
+    "failed": 7,
+    "rows": 13,
+    "success": 6
+   },
+   {
+    "attempt": 2,
+    "failed": 2,
+    "rows": 3,
+    "success": 1
+   },
+   {
+    "attempt": 3,
+    "failed": 0,
+    "rows": 1,
+    "success": 1
+   }
+  ],
+  "by_process": [
+   {
+    "max_attempt": 1,
+    "process": "cmgd:ALIGN_FINISHED",
+    "retried": 0,
+    "retried_failed": 0,
+    "retried_pct": 0.0,
+    "retried_success": 0,
+    "total_completed": 1
+   },
+   {
+    "max_attempt": 1,
+    "process": "cmgd:MARK_COMPLETE",
+    "retried": 0,
+    "retried_failed": 0,
+    "retried_pct": 0.0,
+    "retried_success": 0,
+    "total_completed": 1
+   },
+   {
+    "max_attempt": 2,
+    "process": "cmgd:FASTP",
+    "retried": 1,
+    "retried_failed": 0,
+    "retried_pct": 14.29,
+    "retried_success": 1,
+    "total_completed": 7
+   },
+   {
+    "max_attempt": 2,
+    "process": "cmgd:KRAKEN",
+    "retried": 1,
+    "retried_failed": 1,
+    "retried_pct": 25.0,
+    "retried_success": 0,
+    "total_completed": 4
+   },
+   {
+    "max_attempt": 3,
+    "process": "cmgd:ALIGN",
+    "retried": 2,
+    "retried_failed": 1,
+    "retried_pct": 50.0,
+    "retried_success": 1,
+    "total_completed": 4
+   }
+  ],
+  "summary": {
+   "process_completed_rows": 17,
+   "retried_pct": 23.53,
+   "retried_rows": 4,
+   "retry_failure_rows": 2,
+   "retry_success_pct": 50.0,
+   "retry_success_rows": 2
+  },
+  "window_days": null
+ },
+ "/metrics/processes/summary?since=2026-11-01T00:00:00Z&until=2026-11-05T00:00:00Z&min_samples=1&limit=200": {
+  "cards": {
+   "distinct_processes": 3,
+   "distinct_runs": 3,
+   "failure_pct": 52.94,
+   "failure_rows": 9,
+   "latest_process_completed_utc": "2026-11-04T02:00:00.000Z",
+   "memory_efficiency_pct": 64.45,
+   "process_completed_rows": 17,
+   "retried_rows": 4,
+   "retry_pct": 23.53,
+   "retry_success_pct": 50.0,
+   "success_rows": 8
+  },
+  "event_mix": [
+   {
+    "event": "completed",
+    "rows": 2
+   },
+   {
+    "event": "process_completed",
+    "rows": 17
+   },
+   {
+    "event": "process_started",
+    "rows": 2
+   },
+   {
+    "event": "process_submitted",
+    "rows": 3
+   },
+   {
+    "event": "started",
+    "rows": 2
+   }
+  ],
+  "top_failure_exit_codes": [
+   {
+    "exit_code": "1",
+    "failures": 3
+   },
+   {
+    "exit_code": "137",
+    "failures": 4
+   },
+   {
+    "exit_code": "143",
+    "failures": 1
+   },
+   {
+    "exit_code": "<null>",
+    "failures": 1
+   }
+  ],
+  "top_failures": [
+   {
+    "failed": 0,
+    "failure_pct": 0.0,
+    "process": "cmgd:ALIGN_FINISHED",
+    "total_completed": 1
+   },
+   {
+    "failed": 0,
+    "failure_pct": 0.0,
+    "process": "cmgd:MARK_COMPLETE",
+    "total_completed": 1
+   },
+   {
+    "failed": 3,
+    "failure_pct": 42.86,
+    "process": "cmgd:FASTP",
+    "total_completed": 7
+   },
+   {
+    "failed": 3,
+    "failure_pct": 75.0,
+    "process": "cmgd:ALIGN",
+    "total_completed": 4
+   },
+   {
+    "failed": 3,
+    "failure_pct": 75.0,
+    "process": "cmgd:KRAKEN",
+    "total_completed": 4
+   }
+  ],
+  "top_retries": [
+   {
+    "process": "cmgd:ALIGN",
+    "retried": 2,
+    "retried_failed": 1,
+    "retried_pct": 50.0,
+    "retried_success": 1,
+    "total_completed": 4
+   },
+   {
+    "process": "cmgd:ALIGN_FINISHED",
+    "retried": 0,
+    "retried_failed": 0,
+    "retried_pct": 0.0,
+    "retried_success": 0,
+    "total_completed": 1
+   },
+   {
+    "process": "cmgd:FASTP",
+    "retried": 1,
+    "retried_failed": 0,
+    "retried_pct": 14.29,
+    "retried_success": 1,
+    "total_completed": 7
+   },
+   {
+    "process": "cmgd:KRAKEN",
+    "retried": 1,
+    "retried_failed": 1,
+    "retried_pct": 25.0,
+    "retried_success": 0,
+    "total_completed": 4
+   },
+   {
+    "process": "cmgd:MARK_COMPLETE",
+    "retried": 0,
+    "retried_failed": 0,
+    "retried_pct": 0.0,
+    "retried_success": 0,
+    "total_completed": 1
+   }
+  ],
+  "window_days": null
+ },
+ "/metrics/processes/tasks?since=2026-11-01T00:00:00Z&until=2026-11-05T00:00:00Z&limit=500": {
+  "limit": 500,
+  "offset": 0,
+  "rows": [
+   {
+    "attempt": 1,
+    "error_action": "FINISH",
+    "exit_code": "1",
+    "name": "cmgd:FASTP (s1)",
+    "pct_cpu": 400.0,
+    "pct_mem": 1.5,
+    "peak_rss_gb": 4.0,
+    "process": "cmgd:FASTP",
+    "read_gb": 2.0,
+    "realtime_ms": 120000.0,
+    "requested_cpus": 8.0,
+    "requested_memory_gb": 16.0,
+    "run_id": "id-run-b",
+    "run_name": "run-b",
+    "sample_id": "s1",
+    "status": "FAILED",
+    "task_hash": "01/abcdef",
+    "utc_time": "2026-11-02T05:00:00.000Z",
+    "workflow_id": "cmgd_nextflow",
+    "workflow_version": "2.2.0",
+    "write_gb": 1.0
+   },
+   {
+    "attempt": 1,
+    "error_action": "FINISH",
+    "exit_code": "1",
+    "name": "cmgd:KRAKEN (s2)",
+    "pct_cpu": 400.0,
+    "pct_mem": 1.5,
+    "peak_rss_gb": 4.0,
+    "process": "cmgd:KRAKEN",
+    "read_gb": 2.0,
+    "realtime_ms": 60000.0,
+    "requested_cpus": 4.0,
+    "requested_memory_gb": 8.0,
+    "run_id": "id-run-a",
+    "run_name": "run-a",
+    "sample_id": "s2",
+    "status": "FAILED",
+    "task_hash": "06/abcdef",
+    "utc_time": "2026-11-02T03:00:00.000Z",
+    "workflow_id": "cmgd_nextflow",
+    "workflow_version": "2.2.1",
+    "write_gb": 1.0
+   },
+   {
+    "attempt": 1,
+    "error_action": "RETRY",
+    "exit_code": "137",
+    "name": "cmgd:ALIGN (s5)",
+    "pct_cpu": 400.0,
+    "pct_mem": 1.5,
+    "peak_rss_gb": 20.0,
+    "process": "cmgd:ALIGN",
+    "read_gb": 2.0,
+    "realtime_ms": 60000.0,
+    "requested_cpus": 8.0,
+    "requested_memory_gb": 16.0,
+    "run_id": "id-run-c",
+    "run_name": "run-c",
+    "sample_id": "s5",
+    "status": "FAILED",
+    "task_hash": "02/abcdef",
+    "utc_time": "2026-11-04T02:00:00.000Z",
+    "workflow_id": null,
+    "workflow_version": null,
+    "write_gb": 1.0
+   },
+   {
+    "attempt": 1,
+    "error_action": "RETRY",
+    "exit_code": "137",
+    "name": "cmgd:FASTP (s2)",
+    "pct_cpu": 250.5,
+    "pct_mem": 1.5,
+    "peak_rss_gb": 17.0,
+    "process": "cmgd:FASTP",
+    "read_gb": 2.0,
+    "realtime_ms": 60000.0,
+    "requested_cpus": 8.0,
+    "requested_memory_gb": 16.0,
+    "run_id": "id-run-a",
+    "run_name": "run-a",
+    "sample_id": "s2",
+    "status": "FAILED",
+    "task_hash": "04/abcdef",
+    "utc_time": "2026-11-02T01:00:00.000Z",
+    "workflow_id": "cmgd_nextflow",
+    "workflow_version": "2.2.1",
+    "write_gb": 1.0
+   },
+   {
+    "attempt": 1,
+    "error_action": "RETRY",
+    "exit_code": "137",
+    "name": "cmgd:KRAKEN (s1)",
+    "pct_cpu": 400.0,
+    "pct_mem": 1.5,
+    "peak_rss_gb": 9.0,
+    "process": "cmgd:KRAKEN",
+    "read_gb": 2.0,
+    "realtime_ms": 60000.0,
+    "requested_cpus": 4.0,
+    "requested_memory_gb": 8.0,
+    "run_id": "id-run-b",
+    "run_name": "run-b",
+    "sample_id": "s1",
+    "status": "FAILED",
+    "task_hash": "02/abcdef",
+    "utc_time": "2026-11-02T06:00:00.000Z",
+    "workflow_id": "cmgd_nextflow",
+    "workflow_version": "2.2.0",
+    "write_gb": 1.0
+   },
+   {
+    "attempt": 1,
+    "error_action": "RETRY",
+    "exit_code": null,
+    "name": "cmgd:ALIGN (s3)",
+    "pct_cpu": 400.0,
+    "pct_mem": 1.5,
+    "peak_rss_gb": 3.0,
+    "process": "cmgd:ALIGN",
+    "read_gb": 2.0,
+    "realtime_ms": 60000.0,
+    "requested_cpus": 8.0,
+    "requested_memory_gb": 2.0,
+    "run_id": "id-run-a",
+    "run_name": "run-a",
+    "sample_id": "s3",
+    "status": "FAILED",
+    "task_hash": "07/abcdef",
+    "utc_time": "2026-11-03T01:00:00.000Z",
+    "workflow_id": "cmgd_nextflow",
+    "workflow_version": "2.2.1",
+    "write_gb": 1.0
+   },
+   {
+    "attempt": 1,
+    "error_action": null,
+    "exit_code": "0",
+    "name": "cmgd:ALIGN_FINISHED (s1)",
+    "pct_cpu": 400.0,
+    "pct_mem": 1.5,
+    "peak_rss_gb": 1.0,
+    "process": "cmgd:ALIGN_FINISHED",
+    "read_gb": 2.0,
+    "realtime_ms": 60000.0,
+    "requested_cpus": 2.0,
+    "requested_memory_gb": 4.0,
+    "run_id": "id-run-a",
+    "run_name": "run-a",
+    "sample_id": "s1",
+    "status": "COMPLETED",
+    "task_hash": "0b/abcdef",
+    "utc_time": "2026-11-01T03:30:00.000Z",
+    "workflow_id": "cmgd_nextflow",
+    "workflow_version": "2.2.1",
+    "write_gb": 1.0
+   },
+   {
+    "attempt": 1,
+    "error_action": null,
+    "exit_code": "0",
+    "name": "cmgd:FASTP (s1)",
+    "pct_cpu": 400.0,
+    "pct_mem": 1.5,
+    "peak_rss_gb": 4.0,
+    "process": "cmgd:FASTP",
+    "read_gb": 2.0,
+    "realtime_ms": 60000.0,
+    "requested_cpus": 8.0,
+    "requested_memory_gb": 16.0,
+    "run_id": "id-run-a",
+    "run_name": "run-a",
+    "sample_id": "s1",
+    "status": "COMPLETED",
+    "task_hash": "01/abcdef",
+    "utc_time": "2026-11-01T01:00:00.000Z",
+    "workflow_id": "cmgd_nextflow",
+    "workflow_version": "2.2.1",
+    "write_gb": 1.0
+   },
+   {
+    "attempt": 1,
+    "error_action": null,
+    "exit_code": "0",
+    "name": "cmgd:FASTP (s4)",
+    "pct_cpu": 400.0,
+    "pct_mem": 1.5,
+    "peak_rss_gb": 4.0,
+    "process": "cmgd:FASTP",
+    "read_gb": null,
+    "realtime_ms": 60000.0,
+    "requested_cpus": 8.0,
+    "requested_memory_gb": 16.0,
+    "run_id": "id-run-b",
+    "run_name": "run-b",
+    "sample_id": "s4",
+    "status": "COMPLETED",
+    "task_hash": "03/abcdef",
+    "utc_time": "2026-11-03T07:00:00.000Z",
+    "workflow_id": "cmgd_nextflow",
+    "workflow_version": "2.2.0",
+    "write_gb": null
+   },
+   {
+    "attempt": 1,
+    "error_action": null,
+    "exit_code": "0",
+    "name": "cmgd:FASTP (s5)",
+    "pct_cpu": 400.0,
+    "pct_mem": 1.5,
+    "peak_rss_gb": 4.0,
+    "process": "cmgd:FASTP",
+    "read_gb": 2.0,
+    "realtime_ms": 60000.0,
+    "requested_cpus": 8.0,
+    "requested_memory_gb": 16.0,
+    "run_id": "id-run-c",
+    "run_name": "run-c",
+    "sample_id": "s5",
+    "status": "COMPLETED",
+    "task_hash": "01/abcdef",
+    "utc_time": "2026-11-04T01:00:00.000Z",
+    "workflow_id": null,
+    "workflow_version": null,
+    "write_gb": 1.0
+   },
+   {
+    "attempt": 1,
+    "error_action": null,
+    "exit_code": "0",
+    "name": "cmgd:KRAKEN (s1)",
+    "pct_cpu": 100.0,
+    "pct_mem": 3.25,
+    "peak_rss_gb": 6.0,
+    "process": "cmgd:KRAKEN",
+    "read_gb": 2.0,
+    "realtime_ms": 60000.0,
+    "requested_cpus": 4.0,
+    "requested_memory_gb": 8.0,
+    "run_id": "id-run-a",
+    "run_name": "run-a",
+    "sample_id": "s1",
+    "status": "COMPLETED",
+    "task_hash": "02/abcdef",
+    "utc_time": "2026-11-01T02:00:00.000Z",
+    "workflow_id": "cmgd_nextflow",
+    "workflow_version": "2.2.1",
+    "write_gb": 1.0
+   },
+   {
+    "attempt": 1,
+    "error_action": null,
+    "exit_code": "0",
+    "name": "cmgd:MARK_COMPLETE (s1)",
+    "pct_cpu": null,
+    "pct_mem": null,
+    "peak_rss_gb": null,
+    "process": "cmgd:MARK_COMPLETE",
+    "read_gb": null,
+    "realtime_ms": 100.0,
+    "requested_cpus": null,
+    "requested_memory_gb": null,
+    "run_id": "id-run-a",
+    "run_name": "run-a",
+    "sample_id": "s1",
+    "status": "COMPLETED",
+    "task_hash": "03/abcdef",
+    "utc_time": "2026-11-01T03:00:00.000Z",
+    "workflow_id": "cmgd_nextflow",
+    "workflow_version": "2.2.1",
+    "write_gb": null
+   },
+   {
+    "attempt": 1,
+    "error_action": null,
+    "exit_code": "143",
+    "name": "cmgd:FASTP (s3)",
+    "pct_cpu": null,
+    "pct_mem": 1.5,
+    "peak_rss_gb": 4.0,
+    "process": "cmgd:FASTP",
+    "read_gb": 2.0,
+    "realtime_ms": 60000.0,
+    "requested_cpus": 8.0,
+    "requested_memory_gb": 16.0,
+    "run_id": "id-run-a",
+    "run_name": "run-a",
+    "sample_id": "s3",
+    "status": "ABORTED",
+    "task_hash": "0a/abcdef",
+    "utc_time": "2026-11-03T04:00:00.000Z",
+    "workflow_id": "cmgd_nextflow",
+    "workflow_version": "2.2.1",
+    "write_gb": 1.0
+   },
+   {
+    "attempt": 2,
+    "error_action": "FINISH",
+    "exit_code": "1",
+    "name": "cmgd:KRAKEN (s4)",
+    "pct_cpu": 400.0,
+    "pct_mem": 1.5,
+    "peak_rss_gb": 4.0,
+    "process": "cmgd:KRAKEN",
+    "read_gb": 2.0,
+    "realtime_ms": 60000.0,
+    "requested_cpus": 4.0,
+    "requested_memory_gb": 8.0,
+    "run_id": "id-run-b",
+    "run_name": "run-b",
+    "sample_id": "s4",
+    "status": "FAILED",
+    "task_hash": "04/abcdef",
+    "utc_time": "2026-11-03T08:00:00.000Z",
+    "workflow_id": "cmgd_nextflow",
+    "workflow_version": "2.2.0",
+    "write_gb": 1.0
+   },
+   {
+    "attempt": 2,
+    "error_action": "RETRY",
+    "exit_code": "137",
+    "name": "cmgd:ALIGN (s3)",
+    "pct_cpu": 400.0,
+    "pct_mem": 1.5,
+    "peak_rss_gb": 5.0,
+    "process": "cmgd:ALIGN",
+    "read_gb": 2.0,
+    "realtime_ms": 60000.0,
+    "requested_cpus": 8.0,
+    "requested_memory_gb": 4.0,
+    "run_id": "id-run-a",
+    "run_name": "run-a",
+    "sample_id": "s3",
+    "status": "FAILED",
+    "task_hash": "08/abcdef",
+    "utc_time": "2026-11-03T02:00:00.000Z",
+    "workflow_id": "cmgd_nextflow",
+    "workflow_version": "2.2.1",
+    "write_gb": 1.0
+   },
+   {
+    "attempt": 2,
+    "error_action": null,
+    "exit_code": "0",
+    "name": "cmgd:FASTP (s2)",
+    "pct_cpu": 800.0,
+    "pct_mem": 2.5,
+    "peak_rss_gb": 4.0,
+    "process": "cmgd:FASTP",
+    "read_gb": 2.0,
+    "realtime_ms": 60000.0,
+    "requested_cpus": 16.0,
+    "requested_memory_gb": 32.0,
+    "run_id": "id-run-a",
+    "run_name": "run-a",
+    "sample_id": "s2",
+    "status": "COMPLETED",
+    "task_hash": "05/abcdef",
+    "utc_time": "2026-11-02T02:00:00.000Z",
+    "workflow_id": "cmgd_nextflow",
+    "workflow_version": "2.2.1",
+    "write_gb": 1.0
+   },
+   {
+    "attempt": 3,
+    "error_action": null,
+    "exit_code": "0",
+    "name": "cmgd:ALIGN (s3)",
+    "pct_cpu": 400.0,
+    "pct_mem": 1.5,
+    "peak_rss_gb": 6.0,
+    "process": "cmgd:ALIGN",
+    "read_gb": 2.0,
+    "realtime_ms": 60000.0,
+    "requested_cpus": 8.0,
+    "requested_memory_gb": 8.0,
+    "run_id": "id-run-a",
+    "run_name": "run-a",
+    "sample_id": "s3",
+    "status": "COMPLETED",
+    "task_hash": "09/abcdef",
+    "utc_time": "2026-11-03T03:00:00.000Z",
+    "workflow_id": "cmgd_nextflow",
+    "workflow_version": "2.2.1",
+    "write_gb": 1.0
+   }
+  ],
+  "total": 17,
+  "window_days": null
+ },
+ "/metrics/processes/timeline?since=2026-11-01T00:00:00Z&until=2026-11-05T00:00:00Z&bucket=day": {
+  "bucket": "day",
+  "rows": [
+   {
+    "bucket_start": "2026-11-01T00:00:00.000Z",
+    "failed": 0,
+    "failure_pct": 0.0,
+    "success": 4,
+    "total": 4
+   },
+   {
+    "bucket_start": "2026-11-02T00:00:00.000Z",
+    "failed": 4,
+    "failure_pct": 80.0,
+    "success": 1,
+    "total": 5
+   },
+   {
+    "bucket_start": "2026-11-03T00:00:00.000Z",
+    "failed": 4,
+    "failure_pct": 66.67,
+    "success": 2,
+    "total": 6
+   },
+   {
+    "bucket_start": "2026-11-04T00:00:00.000Z",
+    "failed": 1,
+    "failure_pct": 50.0,
+    "success": 1,
+    "total": 2
+   }
+  ],
+  "window_days": null
+ },
+ "/metrics/processes/timeline?since=2026-11-01T00:00:00Z&until=2026-11-05T00:00:00Z&bucket=hour": {
+  "bucket": "hour",
+  "rows": [
+   {
+    "bucket_start": "2026-11-01T01:00:00.000Z",
+    "failed": 0,
+    "failure_pct": 0.0,
+    "success": 1,
+    "total": 1
+   },
+   {
+    "bucket_start": "2026-11-01T02:00:00.000Z",
+    "failed": 0,
+    "failure_pct": 0.0,
+    "success": 1,
+    "total": 1
+   },
+   {
+    "bucket_start": "2026-11-01T03:00:00.000Z",
+    "failed": 0,
+    "failure_pct": 0.0,
+    "success": 2,
+    "total": 2
+   },
+   {
+    "bucket_start": "2026-11-02T01:00:00.000Z",
+    "failed": 1,
+    "failure_pct": 100.0,
+    "success": 0,
+    "total": 1
+   },
+   {
+    "bucket_start": "2026-11-02T02:00:00.000Z",
+    "failed": 0,
+    "failure_pct": 0.0,
+    "success": 1,
+    "total": 1
+   },
+   {
+    "bucket_start": "2026-11-02T03:00:00.000Z",
+    "failed": 1,
+    "failure_pct": 100.0,
+    "success": 0,
+    "total": 1
+   },
+   {
+    "bucket_start": "2026-11-02T05:00:00.000Z",
+    "failed": 1,
+    "failure_pct": 100.0,
+    "success": 0,
+    "total": 1
+   },
+   {
+    "bucket_start": "2026-11-02T06:00:00.000Z",
+    "failed": 1,
+    "failure_pct": 100.0,
+    "success": 0,
+    "total": 1
+   },
+   {
+    "bucket_start": "2026-11-03T01:00:00.000Z",
+    "failed": 1,
+    "failure_pct": 100.0,
+    "success": 0,
+    "total": 1
+   },
+   {
+    "bucket_start": "2026-11-03T02:00:00.000Z",
+    "failed": 1,
+    "failure_pct": 100.0,
+    "success": 0,
+    "total": 1
+   },
+   {
+    "bucket_start": "2026-11-03T03:00:00.000Z",
+    "failed": 0,
+    "failure_pct": 0.0,
+    "success": 1,
+    "total": 1
+   },
+   {
+    "bucket_start": "2026-11-03T04:00:00.000Z",
+    "failed": 1,
+    "failure_pct": 100.0,
+    "success": 0,
+    "total": 1
+   },
+   {
+    "bucket_start": "2026-11-03T07:00:00.000Z",
+    "failed": 0,
+    "failure_pct": 0.0,
+    "success": 1,
+    "total": 1
+   },
+   {
+    "bucket_start": "2026-11-03T08:00:00.000Z",
+    "failed": 1,
+    "failure_pct": 100.0,
+    "success": 0,
+    "total": 1
+   },
+   {
+    "bucket_start": "2026-11-04T01:00:00.000Z",
+    "failed": 0,
+    "failure_pct": 0.0,
+    "success": 1,
+    "total": 1
+   },
+   {
+    "bucket_start": "2026-11-04T02:00:00.000Z",
+    "failed": 1,
+    "failure_pct": 100.0,
+    "success": 0,
+    "total": 1
+   }
+  ],
+  "window_days": null
+ }
+}

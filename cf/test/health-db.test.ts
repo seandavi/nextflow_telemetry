@@ -11,7 +11,7 @@ describe("health/db", () => {
     it(`${path} answers 200 with the Alembic revision`, async () => {
       const res = await SELF.fetch(`https://x${path}`);
       expect(res.status).toBe(200);
-      expect(await res.json()).toEqual({ database: "ok", alembic_revision: "7f3c2a10" });
+      expect(await res.json()).toEqual({ database: "ok", alembic_revision: "c2d9e4f1" });
     });
 
     it(`${path} answers 503 without driver detail when the database is unreachable`, async () => {
