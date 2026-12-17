@@ -113,10 +113,6 @@ def test_task_event_row_derivation() -> None:
         "error_action": "RETRY", "realtime_ms": 61000.0, "requested_cpus": 4.0, "requested_memory_bytes": 8.0 * 2**30,
         "requested_time_ms": 3600000.0, "pct_cpu": 99.5, "pct_mem": 12.25, "peak_rss": 1024.0, "read_bytes": 10.0,
         "write_bytes": 20.0, "rchar": 30.0, "wchar": 40.0,
-        "raw": process_payload(trace={
-            "attempt": 2.0, "exit": 137, "error_action": "RETRY", "realtime": "61000", "cpus": 4, "memory": 8 * 2**30,
-            "time": 3600000, "%cpu": "99.5", "%mem": 12.25, "peak_rss": 1024, "read_bytes": 10, "write_bytes": 20,
-            "rchar": 30, "wchar": 40, "tag": "s1:run-a"}),
     }
 
 
@@ -143,11 +139,10 @@ def test_time_falls_back_to_received_at_and_reads_epoch_ms() -> None:
     assert row is not None and row["utc_time"] == datetime(2026, 11, 3, tzinfo=timezone.utc)
 
 
-def test_nul_is_stripped_from_raw_and_text_columns() -> None:
-    row = task_event_row(envelope(process_payload(trace={"name": "a\x00b"}, extra={"k\x00": ["v\x00"]})))
+def test_nul_is_stripped_from_text_columns() -> None:
+    row = task_event_row(envelope(process_payload(trace={"name": "a\x00b"})))
     assert row is not None
     assert row["name"] == "ab"
-    assert row["raw"]["extra"] == {"k": ["v"]} and row["raw"]["trace"]["name"] == "ab"
 
 
 def test_run_name_falls_back_to_snake_case() -> None:

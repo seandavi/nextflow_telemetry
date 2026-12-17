@@ -59,7 +59,6 @@ task_events_tbl = sa.Table(
     *[sa.Column(c, sa.Float) for c in (
         "realtime_ms", "requested_cpus", "requested_memory_bytes", "requested_time_ms", "pct_cpu", "pct_mem",
         "peak_rss", "read_bytes", "write_bytes", "rchar", "wchar")],
-    sa.Column("raw", postgresql.JSONB),
 )
 
 # trace key -> task_events column, for the metric columns
@@ -172,7 +171,6 @@ def task_event_row(envelope: dict[str, Any], skipped: Counter[str] | None = None
         "attempt": 1 if attempt is None else attempt,
         "exit_code": _str(trace.get("exit")),
         "error_action": _str(trace.get("error_action")),
-        "raw": _strip_nul(p),
     }
     for key, column in _METRICS:
         row[column] = _float(trace.get(key))
