@@ -281,8 +281,8 @@ M2). It needs only a base URL and a token. It passes against a local v2 (the Wor
 checked against Pydantic mirrors of `cf/src/schemas.ts`.
 
 ```bash
-just v2-local   # terminal A: local Worker with 6 s claim and liveness deadlines
-just contract   # terminal B: the whole suite against it
+just v2-local   # terminal A: local Worker, 6 s claim and liveness deadlines, swept every second
+just contract   # terminal B: the whole suite, timers included
 
 just pg-local   # terminal A: throwaway Postgres + the Python API on :8000
 just contract http://127.0.0.1:8000                      # terminal B: the whole suite, timers included

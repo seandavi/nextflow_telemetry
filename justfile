@@ -165,11 +165,13 @@ worker-db:
 	done
 
 # Local v2 for the contract suite (#372): miniflare, no Cloudflare credentials,
-# 6 s claim TTL and liveness, no catalog proxy. Same flags as .github/workflows/contract.yml.
-# The timer tier waits for #444 (the cron deadline sweep): until then run it with an empty
-# clock, `just contract http://127.0.0.1:8787 contract-token ""` (just has no named recipe arguments).
+# 6 s claim TTL and liveness, no catalog proxy. Miniflare never fires Cron Triggers, so a
+# ticker hits wrangler's /__scheduled once a second (--test-scheduled) and the deadline sweep
+# runs every second (#444). Same flags as .github/workflows/contract.yml.
 v2-local: worker-db
-	cd cf && npx wrangler dev --ip 127.0.0.1 --port 8787 \
+	(while sleep 1; do curl -s -o /dev/null --max-time 5 'http://127.0.0.1:8787/__scheduled?cron=*+*+*+*+*' || true; done) & \
+	  ticker=$!; trap 'kill $ticker' EXIT; \
+	  cd cf && npx wrangler dev --ip 127.0.0.1 --port 8787 --test-scheduled \
 	  --var CLAIM_TTL_MINUTES:0.1 --var LIVENESS_MINUTES:0.1 --var API_TOKEN:contract-token
 
 # Postgres control plane for the contract suite (#373): a throwaway postgres:16 on
@@ -179,14 +181,14 @@ pg-local:
 	docker run -d --rm --name nf-pg-local -e POSTGRES_PASSWORD=postgres -p 127.0.0.1:55432:5432 postgres:16-alpine
 	until docker exec nf-pg-local pg_isready -U postgres -h 127.0.0.1 >/dev/null 2>&1; do sleep 1; done
 	d=$(mktemp -d); mkdir -p "$d/events" "$d/blobs"; \
-	export SQLALCHEMY_URI=postgresql://postgres:postgres@127.0.0.1:55432/postgres DISPATCH_TOKEN=contract-token \
+	export SQLALCHEMY_URI=postgresql://postgres:postgres@127.0.0.1:55432/postgres DISPATCH_TOKEN=contract-token OPERATOR_TOKEN=contract-token \
 	  CLAIM_TTL_MINUTES=0.1 LIVENESS_MINUTES=0.1 DEADLINE_SWEEP_ENABLED=1 DEADLINE_SWEEP_SECONDS=1 BLOB_STORE_URL="$d/blobs" EVENTS_ARCHIVE_URL="$d/events" \
 	  V2_API_URL=http://127.0.0.1:8000/api; \
 	uv run alembic upgrade head && uv run uvicorn nextflow_telemetry.main:app --host 127.0.0.1 --port 8000
 
 # HTTP contract suite against a running target; defaults match `just v2-local`.
 # An empty fast_clock leaves the timer tier skipped; just has no named recipe arguments, so pass all three
-# positionally. pg-local fires deadlines within 20 s. v2-local fires none until #444: pass "" there.
+# positionally. Both `v2-local` and `pg-local` fire every deadline within 20 s.
 contract url="http://127.0.0.1:8787" token="contract-token" fast_clock="20":
 	CONTRACT_BASE_URL={{url}} CONTRACT_TOKEN={{token}} CONTRACT_ALLOW_WRITES=1 CONTRACT_FAST_CLOCK_SECONDS={{fast_clock}} \
 	  uv run pytest contract -v

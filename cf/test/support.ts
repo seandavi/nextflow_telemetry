@@ -1,6 +1,7 @@
 /** Shared helpers for the Worker's tests: HTTP calls as the clients make them, and direct SQL on the test database. */
-import { env, SELF } from "cloudflare:test";
+import { createExecutionContext, env, SELF, waitOnExecutionContext } from "cloudflare:test";
 import { Client } from "pg";
+import worker from "../src/index";
 
 export const TOKEN = "test-token";
 
@@ -16,6 +17,34 @@ export const post = (path: string, body: unknown) => call("POST", path, body);
 export const put = (path: string, body: unknown) => call("PUT", path, body);
 export const patch = (path: string, body: unknown) => call("PATCH", path, body);
 export const get = (path: string) => call("GET", path);
+
+/** An authenticated POST with a raw body and content type (NDJSON bulk bodies). */
+export async function postBody(path: string, body: string | ArrayBuffer, contentType: string): Promise<Response> {
+  return SELF.fetch(`https://x${path}`, {
+    method: "POST",
+    headers: { "content-type": contentType, authorization: `Bearer ${TOKEN}` },
+    body,
+  });
+}
+
+/**
+ * A call through `worker.fetch` in the test's own isolate, so `vi.spyOn(globalThis, "fetch")`
+ * mocks outbound calls (ENA) made inside the handler. `pg` uses cloudflare:sockets, not fetch.
+ */
+export async function workerCall(method: string, path: string, body?: unknown, headers: Record<string, string> = {}): Promise<Response> {
+  const ctx = createExecutionContext();
+  const res = await worker.fetch(
+    new Request(`https://x${path}`, {
+      method,
+      headers: { "content-type": "application/json", authorization: `Bearer ${TOKEN}`, ...headers },
+      body: body === undefined ? undefined : JSON.stringify(body),
+    }),
+    env,
+    ctx,
+  );
+  await waitOnExecutionContext(ctx);
+  return res;
+}
 
 /** A Nextflow weblog event, unauthenticated as the reporter is. */
 export async function weblog(runName: string, event: string, extra: Record<string, unknown> = {}): Promise<Response> {
@@ -50,3 +79,10 @@ export async function sql<T = Record<string, any>>(text: string, values: unknown
     await client.end();
   }
 }
+
+// Python tests/test_submissions.py `_ENA_ROWS`.
+export const ENA_ROWS = [
+  { run_accession: "SRR2", secondary_sample_accession: "SRS1", sample_accession: "SAMN1", study_accession: "PRJNA1", secondary_study_accession: "SRP1" },
+  { run_accession: "SRR1", secondary_sample_accession: "SRS1", sample_accession: "SAMN1", study_accession: "PRJNA1", secondary_study_accession: "SRP1" },
+  { run_accession: "SRR3", secondary_sample_accession: "SRS2", sample_accession: "SAMN2", study_accession: "PRJNA1", secondary_study_accession: "SRP1" },
+];

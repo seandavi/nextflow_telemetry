@@ -13,6 +13,7 @@ from contract.support import (
     run_detail,
     start_run,
     validate,
+    weblog,
 )
 
 pytestmark = pytest.mark.writes
@@ -98,6 +99,48 @@ def test_reset_running(api: httpx.Client, edge: httpx.Client, ns: str, lag: floa
     summary = job_summary(api, pk)
     assert summary["running"] == 0 and summary["pending"] >= 1
     assert api.post("admin/reset-running").status_code == 422
+
+
+def test_dead_letter_list_and_filtered_requeue(api: httpx.Client, edge: httpx.Client, ns: str, lag: float) -> None:
+    names = [f"{ns}-dl1", f"{ns}-dl2"]
+    pks, runs = [], []
+    for name in names:
+        wf, _ = registration(api, name, max_retries=0)
+        pks.append(wf["id"])
+        run = start_run(api, edge, name)["run_name"]
+        runs.append(run)
+        weblog(edge, run, "completed")
+        eventually(lambda wf=wf: _dead(api, wf["id"]), lag)
+
+    def dead_letters(**params: object) -> schemas.DeadLetterList:
+        return validate(schemas.DeadLetterList, api.get("admin/dead-letter", params=params))
+
+    first = dead_letters(workflow_pk=pks[0])
+    assert first.total == 1
+    item = first.items[0]
+    assert item.collections == [names[0]]
+    assert item.run_name == runs[0]
+    assert item.job_status == "failed" and item.resolved_at is None and item.reason
+    second = dead_letters(collection=names[1])
+    assert second.total == 1 and second.items[0].workflow_pk == pks[1]
+    job1 = item.job_id
+
+    requeued = validate(schemas.RequeuedDeadLetter, api.post("admin/requeue-dead-letter", json={"job_ids": [job1]}))
+    assert requeued.requeued == 1
+    assert job_summary(api, pks[0])["pending"] == 1
+    assert job_summary(api, pks[1])["failed"] == 1
+    assert dead_letters(workflow_pk=pks[0], resolved="true").total == 1
+
+    requeued = validate(schemas.RequeuedDeadLetter, api.post("admin/requeue-dead-letter", json={"collection": names[1]}))
+    assert requeued.requeued == 1
+    assert job_summary(api, pks[1])["pending"] == 1
+
+    bad = api.post("admin/requeue-dead-letter", content=b"{not json", headers={"Content-Type": "application/json"})
+    assert bad.status_code == 422
+
+
+def _dead(api: httpx.Client, pk: int) -> None:
+    assert job_summary(api, pk)["dead_letter"] == 1
 
 
 def test_deprecated_noops(api: httpx.Client) -> None:

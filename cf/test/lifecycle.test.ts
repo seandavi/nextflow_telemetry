@@ -5,7 +5,7 @@
  *   pending -> claimed -> submitted -> running -> completed
  *                                            \-> swept -> retry -> dead letter
  *
- * Deadline expiry is the cron sweep's job (#444); here the transitions only set
+ * Deadline expiry is the cron sweep's (deadline-sweep.test.ts); here the transitions only set
  * and clear the deadline columns.
  */
 import { createExecutionContext, env, SELF, waitOnExecutionContext } from "cloudflare:test";

@@ -4,8 +4,9 @@
 # Requires two repo settings:
 #   - Variable NF_TELEMETRY_URL  → the API base URL, e.g. https://nf-telemetry.cancerdatasci.org/api
 #   - Secret   NF_OPERATOR_TOKEN → mirror of GCP SM secret `cmgd-api-operator-token`
-# The v1 API writes each registered sample through to the v2 Worker (#195), whose
-# public GETs the preview reads for the queued-work total.
+# Until M9 (#379) the API is v1, which writes each sample through to the v2 Worker (#195).
+# The Worker's own /submissions has one store, so its receipt has no v2 fields.
+# The v2 Worker's public GETs feed the preview's queued-work total.
 #
 # An issue counts as add-study when it carries the label OR its title starts with
 # `[add-study]`: issues filed without the template's label used to be skipped (#196).
@@ -102,8 +103,8 @@ jobs:
             SID=$(printf '%s' "$OUT" | python -c "import sys,json;print(json.load(sys.stdin)['submission_id'])")
             NEW=$(printf '%s' "$OUT" | python -c "import sys,json;print(json.load(sys.stdin)['samples_added'])")
             EXIST=$(printf '%s' "$OUT" | python -c "import sys,json;print(json.load(sys.stdin)['samples_existing'])")
-            V2=$(printf '%s' "$OUT" | python -c "import sys,json;r=json.load(sys.stdin);print(f\"{r.get('v2_written')} written to v2, {len(r.get('v2_failed') or [])} failed\")")
-            gh issue comment "$ISSUE_NUMBER" --body "✅ **Registered \`$ACC\`** — $NEW new samples, $EXIST already present ($V2).
+            V2=$(printf '%s' "$OUT" | python -c "import sys,json;r=json.load(sys.stdin);print(f\" ({r['v2_written']} written to v2, {len(r.get('v2_failed') or [])} failed)\" if 'v2_written' in r else '')")
+            gh issue comment "$ISSUE_NUMBER" --body "✅ **Registered \`$ACC\`** — $NEW new samples, $EXIST already present$V2.
 
           Submission ID: \`$SID\`
           Track progress in telemetry: https://cmgd.cancerdatasci.org
