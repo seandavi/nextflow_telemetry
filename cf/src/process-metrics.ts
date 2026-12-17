@@ -440,7 +440,12 @@ export class ProcessMetrics {
       select row_number() over (order by ${order}) as telemetry_id,
              sample_id, run_name, utc_time, name as task_name, task_hash, status, exit_code, attempt
         from x
-       where sample_id in (select sample_id from collection_samples where collection_id = $${cid})
+       where sample_id in (
+               -- A task's tag carries the sample_id, or the readset_id for readset-keyed workflows.
+               select cs.sample_id from collection_samples cs where cs.collection_id = $${cid}
+               union all
+               select s.readset_id from collection_samples cs join samples s using (sample_id)
+                where cs.collection_id = $${cid} and s.readset_id is not null)
          and ${FAILED} and process = $${proc}${scope}
        order by ${order}
        limit $${params.push(opts.limit)}`,
