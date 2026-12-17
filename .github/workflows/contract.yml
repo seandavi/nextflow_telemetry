@@ -38,12 +38,13 @@ jobs:
           done
       - run: npm test
         working-directory: cf
-      - name: Start local v2 (flags match `just v2-local`)
+      - name: Start local v2 and the cron ticker (flags match `just v2-local`)
         working-directory: cf
         run: |
-          npx wrangler dev --ip 127.0.0.1 --port 8787 \
+          npx wrangler dev --ip 127.0.0.1 --port 8787 --test-scheduled \
             --var CLAIM_TTL_MINUTES:0.1 --var LIVENESS_MINUTES:0.1 --var CATALOG_URL: --var API_TOKEN:contract-token \
             > "$RUNNER_TEMP/wrangler.log" 2>&1 &
+          (while sleep 1; do curl -s -o /dev/null --max-time 5 'http://127.0.0.1:8787/__scheduled?cron=*+*+*+*+*' || true; done) > /dev/null 2>&1 &
           for i in $(seq 60); do curl -sf http://127.0.0.1:8787/api/health && exit 0; sleep 1; done
           cat "$RUNNER_TEMP/wrangler.log"; exit 1
       - name: Contract suite
@@ -51,7 +52,7 @@ jobs:
           CONTRACT_BASE_URL: http://127.0.0.1:8787
           CONTRACT_TOKEN: contract-token
           CONTRACT_ALLOW_WRITES: "1"
-          # #444 restores CONTRACT_FAST_CLOCK_SECONDS once the cron sweep exists
+          CONTRACT_FAST_CLOCK_SECONDS: "20"
         run: uv run pytest contract -v
       - if: failure()
         run: cat "$RUNNER_TEMP/wrangler.log"

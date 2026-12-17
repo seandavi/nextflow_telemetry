@@ -14,7 +14,7 @@
 import { Hono, type Context } from "hono";
 import { cors } from "hono/cors";
 import { ControlDO } from "./control-do";
-import { ControlStore, ReadsetConflict, deadlinePolicy } from "./control-store";
+import { ARCHIVE_CRON, ControlStore, ReadsetConflict, SWEEP_CRON, deadlinePolicy } from "./control-store";
 import {
   AccessionError, BULK_MAX_BYTES, BulkParseError, BulkTooLarge, EnaError,
   classifySource, dropNonMetagenomic, estimate, fetchEnaRuns, groupSamples, libraryComposition, parseBulkNdjson,
@@ -533,8 +533,9 @@ api.post("/admin/close-run", describeRoute({ summary: "Force-close a run as comp
   return c.json({ run_name: runName, already_closed: res.already_closed, swept: res.swept });
 });
 
-// Both of these were cron-driven sweeps in v1. Expiry moves to the Cron Trigger (#444),
-// so they have nothing to do — kept so existing crontabs and scripts don't 404.
+// Both of these were cron-driven sweeps in v1. The `* * * * *` Cron Trigger does it now
+// (`scheduled`, below), so they have nothing to do. They're kept so existing crontabs and
+// scripts don't 404.
 api.post("/admin/expire-stale-runs", describeRoute({ summary: "Deprecated no-op: the submit backstop is a deadline column now", tags: ["admin"], deprecated: true, responses: { "200": { description: "OK" } } }), (c) => {
   c.header("Deprecation", "true");
   return c.json({ stale_runs_closed: 0, jobs_swept: 0 });
@@ -580,6 +581,12 @@ api.post("/admin/requeue-dead-letter", describeRoute({ summary: "Return dead-let
   const parsed = S.RequeueDeadLetterRequest.safeParse(body);
   if (!parsed.success) return badFilters();
   return c.json({ requeued: await (await store(c)).requeueDeadLetter(parsed.data) });
+});
+
+api.post("/admin/archive-retired", describeRoute({ summary: "Archive retired versions' jobs to R2 now instead of at the daily 06:00 UTC cron (?workflow_pk=)", tags: ["admin"], responses: { "200": { description: "OK" }, "422": { description: "workflow_pk is not an integer" } } }), async (c) => {
+  const pk = c.req.query("workflow_pk");
+  if (pk !== undefined && !/^\d+$/.test(pk)) return c.json({ detail: "workflow_pk must be an integer" }, 422);
+  return c.json(await (await store(c)).archiveRetiredJobs(c.env.STORE, pk === undefined ? null : Number(pk)));
 });
 
 api.post("/admin/job-priority", describeRoute({
@@ -773,7 +780,28 @@ app.use("*", async (c, next) => {
 app.route("/api", api);
 app.route("/", api);
 
-export default { fetch: app.fetch } satisfies ExportedHandler<Env>;
+export default {
+  fetch: app.fetch,
+  async scheduled(controller, env, _ctx) {
+    const client = await connect(env);
+    try {
+      const store = new ControlStore(client, deadlinePolicy(env));
+      if (controller.cron === SWEEP_CRON) {
+        const r = await store.sweepDeadlines();
+        if (r.shifted) console.warn(JSON.stringify({ event: "deadline.sweep.grace", gap_seconds: r.gap_seconds, shifted: r.shifted }));
+        if (r.skipped || r.expired_claims || r.backstop_failures || r.liveness_failures || r.errors) {
+          console.log(JSON.stringify({ event: "deadline.sweep", ...r }));
+        }
+      } else if (controller.cron === ARCHIVE_CRON) {
+        console.log(JSON.stringify({ event: "retired_archive.done", ...(await store.archiveRetiredJobs(env.STORE, null)) }));
+      } else {
+        console.error(`scheduled: unknown cron '${controller.cron}'`);
+      }
+    } finally {
+      await client.end().catch(() => {});
+    }
+  },
+} satisfies ExportedHandler<Env>;
 
 // ====================================================================
 // helpers

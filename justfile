@@ -165,11 +165,13 @@ worker-db:
 	done
 
 # Local v2 for the contract suite (#372): miniflare, no Cloudflare credentials,
-# 6 s claim TTL and liveness, no catalog proxy. Same flags as .github/workflows/contract.yml.
-# The timer tier waits for #444 (the cron deadline sweep): until then run it with an empty
-# clock, `just contract http://127.0.0.1:8787 contract-token ""` (just has no named recipe arguments).
+# 6 s claim TTL and liveness, no catalog proxy. Miniflare never fires Cron Triggers, so a
+# ticker hits wrangler's /__scheduled once a second (--test-scheduled) and the deadline sweep
+# runs every second (#444). Same flags as .github/workflows/contract.yml.
 v2-local: worker-db
-	cd cf && npx wrangler dev --ip 127.0.0.1 --port 8787 \
+	(while sleep 1; do curl -s -o /dev/null --max-time 5 'http://127.0.0.1:8787/__scheduled?cron=*+*+*+*+*' || true; done) & \
+	  ticker=$!; trap 'kill $ticker' EXIT; \
+	  cd cf && npx wrangler dev --ip 127.0.0.1 --port 8787 --test-scheduled \
 	  --var CLAIM_TTL_MINUTES:0.1 --var LIVENESS_MINUTES:0.1 --var CATALOG_URL: --var API_TOKEN:contract-token
 
 # Postgres control plane for the contract suite (#373): a throwaway postgres:16 on
@@ -186,7 +188,7 @@ pg-local:
 
 # HTTP contract suite against a running target; defaults match `just v2-local`.
 # An empty fast_clock leaves the timer tier skipped; just has no named recipe arguments, so pass all three
-# positionally. pg-local fires deadlines within 20 s. v2-local fires none until #444: pass "" there.
+# positionally. Both `v2-local` and `pg-local` fire every deadline within 20 s.
 contract url="http://127.0.0.1:8787" token="contract-token" fast_clock="20":
 	CONTRACT_BASE_URL={{url}} CONTRACT_TOKEN={{token}} CONTRACT_ALLOW_WRITES=1 CONTRACT_FAST_CLOCK_SECONDS={{fast_clock}} \
 	  uv run pytest contract -v
