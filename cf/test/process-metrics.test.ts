@@ -165,6 +165,17 @@ describe("historical routes over task_events", () => {
     expect(await mix("sample_id=s1")).toEqual({ process_completed: 1 });
   });
 
+  it("matches cohort failures tagged with the readset id", async () => {
+    await seedRuns();
+    await seedCohorts();
+    await sql(`insert into readset_runs (readset_id, run_accession) values ('RS.seven', 'SRR7')`).catch(() => {});
+    await sql(`insert into samples (sample_id, readset_id) values ('s7', 'RS.seven')`);
+    await sql(`insert into collection_samples (collection_id, sample_id) values ('CohortX', 's7')`);
+    await done("run-a", 1, "P:X", 0, { tag: "RS.seven", status: "FAILED" });
+    const res = await body("/api/cohorts/CohortX/failures?process=P:X");
+    expect((res.json.rows as any[]).map((r) => r.sample_id)).toEqual(["RS.seven"]);
+  });
+
   it("scopes cohort failures", async () => {
     await seedRuns();
     await seedCohorts();
