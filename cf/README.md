@@ -45,12 +45,11 @@ just contract   # contract suite against just v2-local, timers included
 `localConnectionString`, or `WRANGLER_HYPERDRIVE_LOCAL_CONNECTION_STRING_HYPERDRIVE`.
 Staging deploys with `npm run deploy` (`wrangler deploy --env staging`).
 
-**Do not deploy the production Worker before M8 (#378).** It would point production at
-`nf_telemetry`, which is empty until `v2_import` loads it: claims would answer 204 and events
-for existing runs would be dropped. Nothing deploys `cf/` automatically, and
-`npm run deploy:production` refuses until M8 changes it. A bare `npx wrangler deploy` is the
-one unguarded path, so don't type it. To hotfix the live production Worker before M8, branch
-from `fb84a98`, the last commit before this port, and deploy from there.
+Production deploys from main with `npm run deploy:production` (`wrangler deploy`). It has
+served from PlanetScale through Hyperdrive since the M8 cutover on 2026-12-18 (#378). Nothing
+deploys `cf/` automatically. New Cron Triggers take about 10 minutes to start firing after a
+deploy; the sweep's outage grace covers the gap. Roll back a bad deploy with
+`npx wrangler rollback`.
 
 First deploy:
 
@@ -58,7 +57,7 @@ First deploy:
 export CLOUDFLARE_API_TOKEN=$(gcloud secrets versions access latest \
   --secret=cdsci-cloudflare-workers-token --project=cdsci-infra)
 npx wrangler r2 bucket create nf-telemetry
-npx wrangler deploy                   # production: not before M8 (#378)
+npx wrangler deploy                   # production
 npx wrangler secret put API_TOKEN     # required; writes answer 503 while it is unset
 ```
 
