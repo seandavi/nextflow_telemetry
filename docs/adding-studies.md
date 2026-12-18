@@ -1,9 +1,5 @@
 # Adding studies
 
-> **On hold (2026-11-01):** new submissions are paused while the control plane moves to
-> Postgres (#381). The `add-study` workflow is disabled; it comes back with #379, which
-> registers through the new service in one transaction.
-
 How to register an SRA study / BioProject's samples into the telemetry system.
 Two audiences: **submitters** (request a study) and **maintainers** (review,
 approve, and dispatch). The normal path is a GitHub issue; a direct API/CLI path
@@ -85,8 +81,8 @@ The `add-study` GitHub workflow needs two repository settings:
 
 | Kind | Name | Value |
 |------|------|-------|
-| Variable | `NF_TELEMETRY_URL` | API base URL, e.g. `https://nf-telemetry.cancerdatasci.org/api` |
-| Secret | `NF_OPERATOR_TOKEN` | mirror of GCP SM secret `cmgd-api-operator-token` |
+| Variable | `NF_TELEMETRY_URL` | `https://nf-telemetry.seandavi.workers.dev/api` |
+| Secret | `NF_OPERATOR_TOKEN` | mirror of GCP SM secret `cdsci-nf-telemetry-v2-api-token` |
 
 ## Direct API / CLI path (no GitHub)
 

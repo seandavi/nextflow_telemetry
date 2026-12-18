@@ -2,11 +2,10 @@
 # maintainer's `approved` label registers the study for real via `nf-client`.
 #
 # Requires two repo settings:
-#   - Variable NF_TELEMETRY_URL  → the API base URL, e.g. https://nf-telemetry.cancerdatasci.org/api
-#   - Secret   NF_OPERATOR_TOKEN → mirror of GCP SM secret `cmgd-api-operator-token`
-# Until M9 (#379) the API is v1, which writes each sample through to the v2 Worker (#195).
-# The Worker's own /submissions has one store, so its receipt has no v2 fields.
-# The v2 Worker's public GETs feed the preview's queued-work total.
+#   - Variable NF_TELEMETRY_URL  → https://nf-telemetry.seandavi.workers.dev/api (the Worker, #379)
+#   - Secret   NF_OPERATOR_TOKEN → mirror of GCP SM secret `cdsci-nf-telemetry-v2-api-token`
+# The Worker's /submissions registers samples, memberships and the submission in one
+# Postgres transaction. Its public GETs feed the preview's queued-work total.
 #
 # An issue counts as add-study when it carries the label OR its title starts with
 # `[add-study]`: issues filed without the template's label used to be skipped (#196).

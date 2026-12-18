@@ -370,17 +370,16 @@ shared Traefik reverse proxy on `cancerdatasci.org`, using the shared `pg_main` 
 cluster (one database per app — this app owns `nf_telemetry`). The migration off Cloud Run
 + Cloud SQL completed in May 2026.
 
-> **Planned ([ADR 0014](docs/adr/0014-control-plane-on-workers-hyperdrive-planetscale.md)):** the
-> Worker keeps the control plane but stores it in PlanetScale Postgres through Hyperdrive
-> instead of Durable Objects, at cutover (M8). There is no always-on Python service, no R2
-> event log and no ingester. The source catalog, `nf-etl`, `nf-meta` and the dashboard stay
-> on onclappc02. Until then this section describes production. Its schema is the
-> `planetscale` Alembic chain, applied by the `ops` Actions workflow
-> (`gh workflow run ops.yml -f target=staging`).
+> **Since 2026-12-18 ([ADR 0014](docs/adr/0014-control-plane-on-workers-hyperdrive-planetscale.md), M8 #378):**
+> the Worker stores the control plane in PlanetScale Postgres through Hyperdrive, not Durable
+> Objects. Events write straight to Postgres; there is no R2 event log and no ingester. Its
+> schema is the `planetscale` Alembic chain, applied by the `ops` Actions workflow
+> (`gh workflow run ops.yml -f target=production -f task=migrate`). The source catalog,
+> `nf-etl`, `nf-meta` and the dashboard stay on onclappc02.
 
 | Component | Service |
 |-----------|---------|
-| Control plane (v2) | Cloudflare Worker `nf-telemetry.seandavi.workers.dev`, deployed from `cf/` at `fb84a98` (`npm run deploy` there) until M8 (#378); on main `npm run deploy` targets staging (see the deploy section of [`cf/README.md`](cf/README.md)) |
+| Control plane | Cloudflare Worker `nf-telemetry.seandavi.workers.dev` on PlanetScale Postgres (`cdsci` cluster, database `nf_telemetry`) via Hyperdrive; `npm run deploy:production` from `cf/` (staging: `npm run deploy`; see [`cf/README.md`](cf/README.md)) |
 | Catalog service | `nf_telemetry_api` container, Traefik route `nf-telemetry.cancerdatasci.org` |
 | Frontend | `nf_telemetry_frontend` container (nginx), Traefik route `cmgd.cancerdatasci.org` (Cloudflare-proxied); its API origin is the v2 Worker (`FRONTEND_API_URL`) |
 | Data tooling | `nf-etl` / `nf-meta` on the host ([nf-etl runbook](docs/etl-runbook.md)) |
