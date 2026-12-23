@@ -167,8 +167,9 @@ describe("GET /metrics/samples/running", () => {
     const { run_name: a, jobs } = await freshRun(3);
     const b = ((await (await post("/api/dispatch/batch", { limit: 1 })).json()) as any).run_name;
     await weblog(a, "started");
-    const sample = jobs[0].sample_id;
-    const readset = (await sql(`select readset_id from samples where sample_id = $1`, [sample]))[0].readset_id;
+    // New registrations are readset-keyed (ADR-0007): the dispatched id is the readset id.
+    const readset = jobs[0].sample_id;
+    const sample = (await sql(`select sample_id from samples where readset_id = $1`, [readset]))[0].sample_id;
     const t = (task_id: number, process: string, tag: string | null) => ({
       trace: trace(task_id, { process, tag, name: `${process} (${tag})`, status: "RUNNING" }),
     });
