@@ -74,7 +74,7 @@ def test_submitted_unknown_run(api: httpx.Client, ns: str) -> None:
     validate(schemas.Detail, resp, 404)
 
 
-def test_close_run(api: httpx.Client, edge: httpx.Client, ns: str, lag: float) -> None:
+def test_close_run(api: httpx.Client, edge: httpx.Client, ns: str) -> None:
     name = f"{ns}-close"
     registration(api, name)
     run = start_run(api, edge, name)["run_name"]
