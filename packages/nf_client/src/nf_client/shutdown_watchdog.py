@@ -67,12 +67,25 @@ def finished_marks(log_path: Path) -> dict[str, str] | None:
     return marks if barriers_passed else None
 
 
-def _writes_log(pid: int, log_path: Path) -> bool:
-    """True if process *pid* has *log_path* open.
+def log_id(log_path: Path) -> tuple[int, int] | None:
+    """The device and inode of *log_path*, or None if it doesn't exist."""
+    try:
+        st = log_path.stat()
+    except OSError:
+        return None
+    return st.st_dev, st.st_ino
+
+
+def _owns_log(pid: int, log_path: Path, previous_log: tuple[int, int] | None) -> bool:
+    """True if process *pid* has *log_path* open and the file is new since *previous_log*.
 
     The file may instead be left over from an earlier run (`-log`, NXF_LOG_FILE).
+    Nextflow renames such a file at startup, but appends to it when it can't, and
+    then the tasks in it are not all from this run.
     Without /proc, or when *pid* only launched the JVM, there is no proof.
     """
+    if log_id(log_path) == previous_log:
+        return False
     try:
         for fd in Path(f"/proc/{pid}/fd").iterdir():
             try:
@@ -167,6 +180,7 @@ def wait(
     *,
     nextflow_cmd: list[str],
     log_path: Path,
+    previous_log: tuple[int, int] | None,
     run_name: str,
     hang_timeout: float,
     output: Callable[[], str],
@@ -175,8 +189,9 @@ def wait(
 
     Acts only when the log hasn't changed for *hang_timeout* seconds, *proc* is the
     one writing it, its tasks are finished and its main thread waits for the weblog
-    queue. *output* returns what *proc* has printed so far. A weblog queue that is slow but moving logs every
-    response, so it keeps the log changing. Nextflow is killed only after every
+    queue. *previous_log* is the `log_id` from before *proc* started: a log that was
+    already there is not used. *output* returns what *proc* has printed so far. A weblog
+    queue that is slow but moving logs every response, so it keeps the log changing. Nextflow is killed only after every
     MARK_COMPLETE was accepted: closing the run first would send those jobs back to
     be run again. If the server can't be reached it is left running, and the replay
     is tried again after another *hang_timeout*.
@@ -200,7 +215,7 @@ def wait(
             continue
         idle_since = time.monotonic()
         try:
-            if not _writes_log(proc.pid, log_path):
+            if not _owns_log(proc.pid, log_path, previous_log):
                 continue
             marks = finished_marks(log_path)
             if marks is None or not _waits_for_weblog(proc, output):

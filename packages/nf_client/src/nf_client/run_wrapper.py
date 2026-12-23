@@ -399,6 +399,7 @@ def main(argv: list[str] | None = None) -> int:
         # thread can stream to both the buffer AND the operator's stdout
         # in real time.
         start_ts = time.time()
+        previous_log = shutdown_watchdog.log_id(args.nextflow_log)
         try:
             proc = subprocess.Popen(
                 args.nextflow_cmd,
@@ -465,6 +466,7 @@ def main(argv: list[str] | None = None) -> int:
                 proc,
                 nextflow_cmd=args.nextflow_cmd,
                 log_path=args.nextflow_log,
+                previous_log=previous_log,
                 run_name=args.run_name,
                 hang_timeout=args.hang_timeout_seconds,
                 output=capture.text,

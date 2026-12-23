@@ -100,7 +100,7 @@ IDLE_THEN_EXIT = "i=0; while [ $i -lt 30 ]; do sleep 0.05; i=$((i+1)); done; exi
 
 
 def _run(tmp_path, monkeypatch, log_text, *, then, weblog=True, timeout="0.4",
-         stack=WEBLOG_STACK, log_file=".nextflow.log", on_quit=None):
+         stack=WEBLOG_STACK, open_log="exec 3> .nextflow.log", on_quit=None):
     """Run the wrapper on a fake nextflow: write *log_text*, then run shell *then*.
 
     The fake is `sh -c <script> nextflow -with-weblog URL`. Like the JVM it keeps its
@@ -117,7 +117,7 @@ def _run(tmp_path, monkeypatch, log_text, *, then, weblog=True, timeout="0.4",
         "cat dump; echo 'JNI global refs: 31, weak refs: 0'"
     )
     script = (
-        f"trap {shlex.quote(on_quit or dump)} QUIT; exec 3> {log_file}; "
+        f"trap {shlex.quote(on_quit or dump)} QUIT; {open_log}; "
         f"printf %s {shlex.quote(log_text)} >&3; {then}"
     )
     cmd = ["sh", "-c", script, "nextflow", *(["-with-weblog", WEBLOG] if weblog else [])]
@@ -187,8 +187,23 @@ def test_no_sigquit_when_it_would_kill(tmp_path, monkeypatch, server):
 def test_log_of_an_earlier_run_is_not_used(tmp_path, monkeypatch, server):
     """With `-log current.log`, .nextflow.log is a leftover of an earlier hung run."""
     (tmp_path / ".nextflow.log").write_text(LOG)
-    assert _run(tmp_path, monkeypatch, TASKS, then=IDLE_THEN_EXIT, log_file="current.log") == 0
+    assert _run(tmp_path, monkeypatch, TASKS, then=IDLE_THEN_EXIT, open_log="exec 3> current.log") == 0
     assert not server["weblog"].called
+
+
+def test_log_appended_to_an_earlier_one_is_not_used(tmp_path, monkeypatch, server):
+    """Nextflow appends to the old log when it can't rename it (read-only directory)."""
+    (tmp_path / ".nextflow.log").write_text(_task("SUB:MARK_COMPLETE (stale)") + BARRIERS + STATS)
+    assert _run(tmp_path, monkeypatch, LOG, then=IDLE_THEN_EXIT, open_log="exec 3>> .nextflow.log") == 0
+    assert not server["weblog"].called
+
+
+def test_earlier_log_that_was_rotated_does_not_matter(tmp_path, monkeypatch, server):
+    (tmp_path / ".nextflow.log").write_text(_task("SUB:MARK_COMPLETE (stale)") + BARRIERS + STATS)
+    rotate = "mv .nextflow.log .nextflow.log.1; exec 3> .nextflow.log"
+    assert _run(tmp_path, monkeypatch, LOG, then=IDLE, open_log=rotate) == 143
+    tags = [json.loads(c.request.content)["trace"]["tag"] for c in server["weblog"].calls]
+    assert tags == ["s1", "s2"]
 
 
 def test_not_killed_until_the_server_accepts_the_replay(tmp_path, monkeypatch, server):
