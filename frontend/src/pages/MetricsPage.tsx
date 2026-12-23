@@ -17,6 +17,7 @@ import Select from '../components/Select'
 import Input from '../components/Input'
 import NotAvailable from '../components/NotAvailable'
 import StatusCue from '../components/StatusCue'
+import TaskLogViewer from '../components/TaskLogViewer'
 import { levelAbove, type Level } from '../lib/a11y'
 import type {
   ProcessSummaryResponse,
@@ -26,7 +27,6 @@ import type {
   ProcessFailureSignaturesResponse,
   ProcessTimelineResponse,
   TasksResponse,
-  TaskLogsResponse,
   ProcessFailuresRow,
   FailureSignatureRow,
   RetryByAttemptRow,
@@ -150,16 +150,23 @@ function ErrorActionBadge({ action }: { action: string | null }) {
   )
 }
 
-function FailuresTab({ data }: { data: ProcessFailuresResponse }) {
+function FailuresTab({ data, onSelect }: { data: ProcessFailuresResponse; onSelect: (process: string) => void }) {
   return (
     <Panel>
-      <SectionHeader title="Failure Rate by Process" sub="Ranked by total failures · error_action = what Nextflow did on failure" />
+      <SectionHeader title="Failure Rate by Process" sub="Ranked by total failures · error_action = what Nextflow did on failure · click a process for its failed tasks" />
       {data.rows.length === 0
         ? <div style={{ color: T.muted, fontSize: 13 }}>No failures recorded.</div>
         : (
           <DataTable<ProcessFailuresRow>
             columns={[
-              { key: 'process',         label: 'Process',      mono: true },
+              { key: 'process',         label: 'Process',      mono: true,
+                render: (_, row) => row.failed === 0 ? row.process : (
+                  <button type="button" onClick={() => onSelect(row.process)}
+                    aria-label={`Show failed tasks for ${row.process}`}
+                    style={{ color: T.accent, cursor: 'pointer', textDecoration: 'underline', background: 'transparent', border: 'none', padding: 0, font: 'inherit' }}>
+                    {row.process}
+                  </button>
+                ) },
               { key: 'total_completed', label: 'Total',        align: 'right', mono: true, render: v => fmtNum(v as number) },
               { key: 'success',         label: 'Success',      align: 'right', mono: true,
                 render: v => <span style={{ color: T.green }}>{fmtNum(v as number)}</span> },
@@ -493,59 +500,11 @@ function fmtDuration(ms: number | null): string {
   return `${Math.floor(ms / 3600000)}h ${Math.floor((ms % 3600000) / 60000)}m`
 }
 
-function TaskLogViewer({ runName, taskHash }: { runName: string; taskHash: string }) {
-  const [logs, setLogs] = useState<TaskLogsResponse | null>(null)
-  const [activeLog, setActiveLog] = useState<'command_sh' | 'command_out' | 'command_err'>('command_err')
-
-  useEffect(() => {
-    api.metrics.taskLogs(runName, taskHash).then(setLogs).catch(console.error)
-  }, [runName, taskHash])
-
-  if (!logs) return <div style={{ color: T.muted, fontSize: 12, padding: 8 }}>Loading logs…</div>
-  if (logs.logs.length === 0) {
-    return (
-      <div style={{ color: T.muted, fontSize: 12, padding: '8px 0' }}>
-        No logs captured for this task. Run <code>nf-client upload-logs</code> after the pipeline completes.
-      </div>
-    )
-  }
-
-  const logTypes = logs.logs.map(l => l.log_type)
-  const current = logs.logs.find(l => l.log_type === activeLog) ?? logs.logs[0]
-
-  return (
-    <div style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
-      <div style={{ display: 'flex', gap: 4 }}>
-        {(['command_err', 'command_out', 'command_sh'] as const).map(lt => (
-          logTypes.includes(lt) && (
-            <button key={lt} type="button" aria-pressed={activeLog === lt} onClick={() => setActiveLog(lt)} style={{
-              background: activeLog === lt ? T.accentDim : T.elevated,
-              border: `1px solid ${activeLog === lt ? T.accent : T.border}`,
-              color: activeLog === lt ? T.accent : T.muted,
-              borderRadius: 4, padding: '2px 10px', fontSize: 11,
-              fontWeight: 600, cursor: 'pointer', fontFamily: 'DM Mono, monospace',
-            }}>{lt === 'command_err' ? '.command.err' : lt === 'command_out' ? '.command.out' : '.command.sh'}</button>
-          )
-        ))}
-      </div>
-      {current && (
-        <pre style={{
-          background: '#0a0f1a', border: `1px solid ${T.border}`, borderRadius: 6,
-          padding: 12, fontSize: 11, fontFamily: 'DM Mono, monospace', color: T.text,
-          maxHeight: 300, overflowY: 'auto', whiteSpace: 'pre-wrap', wordBreak: 'break-all',
-          margin: 0,
-        }}>
-          {current.content || '(empty)'}
-        </pre>
-      )}
-    </div>
-  )
-}
-
-function TasksTab({ filters }: { filters: MetricsFilters }) {
+/** `failedProcess` opens the tab on that process's failed tasks. */
+function TasksTab({ filters, failedProcess }: { filters: MetricsFilters; failedProcess: string | null }) {
   const PAGE_SIZE = 50
-  const [processFilter, setProcessFilter] = useState('')
-  const [statusFilter,  setStatusFilter]  = useState<'' | 'COMPLETED' | 'FAILED'>('')
+  const [processFilter, setProcessFilter] = useState(failedProcess ?? '')
+  const [statusFilter,  setStatusFilter]  = useState<'' | 'COMPLETED' | 'FAILED'>(failedProcess ? 'FAILED' : '')
   const [page, setPage] = useState(0)
   const [data, setData] = useState<TasksResponse | NotAvailableValue | null>(null)
   const [loading, setLoading] = useState(false)
@@ -734,6 +693,7 @@ const TABS: Array<{ id: Tab; label: string }> = [
 
 export default function MetricsPage({ pollInterval = 30_000 }: { pollInterval?: number }) {
   const [tab, setTab]         = useState<Tab>('failures')
+  const [failedProcess, setFailedProcess] = useState<string | null>(null)
   const [filters, setFilters] = useUrlFilters({ windowDays: 30 })
   const [bucket, setBucket]   = useState<'hour' | 'day' | 'week'>('hour')
   const [workflows, setWorkflows] = useState<string[]>([])
@@ -784,7 +744,7 @@ export default function MetricsPage({ pollInterval = 30_000 }: { pollInterval?: 
       <FilterBar filters={filters} onChange={setFilters} workflows={workflows} />
       <div style={{ display: 'flex', gap: 2, borderBottom: `1px solid ${T.border}` }}>
         {TABS.map(t => (
-          <button key={t.id} type="button" aria-pressed={tab === t.id} onClick={() => setTab(t.id)} style={{
+          <button key={t.id} type="button" aria-pressed={tab === t.id} onClick={() => { setFailedProcess(null); setTab(t.id) }} style={{
             background: 'none', border: 'none', cursor: 'pointer',
             padding: '8px 18px', fontSize: 13, fontWeight: 600,
             color: tab === t.id ? T.accent : T.muted,
@@ -794,13 +754,13 @@ export default function MetricsPage({ pollInterval = 30_000 }: { pollInterval?: 
         ))}
       </div>
       {tab === 'tasks'
-        ? <TasksTab filters={filters} />
+        ? <TasksTab filters={filters} failedProcess={failedProcess} />
         : (tab !== 'timeline' && (!failures || !retries || !resources || !signatures)) ||
           (tab === 'timeline' && !timeline)
           ? <div style={{ color: T.muted, fontSize: 14, padding: '32px 0' }}>Loading…</div>
           : (
             <>
-              {tab === 'failures'   && (failures === NOT_AVAILABLE ? <NotAvailable what="Failure rates" /> : <FailuresTab data={failures!} />)}
+              {tab === 'failures'   && (failures === NOT_AVAILABLE ? <NotAvailable what="Failure rates" /> : <FailuresTab data={failures!} onSelect={p => { setFailedProcess(p); setTab('tasks') }} />)}
               {tab === 'retries'    && (retries === NOT_AVAILABLE ? <NotAvailable what="Retry breakdown" /> : <RetriesTab data={retries!} />)}
               {tab === 'resources'  && (resources === NOT_AVAILABLE
                 ? <NotAvailable what="Resource usage" />
