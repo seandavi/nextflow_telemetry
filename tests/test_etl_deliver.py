@@ -11,7 +11,7 @@ from datetime import date
 
 import pytest
 
-from nextflow_telemetry.etl import deliver, parsers, source
+from nextflow_telemetry.etl import deliver, parsers, publish, source
 from nextflow_telemetry.etl.v2 import Registration
 
 REG = Registration(7, "cmgd_mpa4.2", "2.3.0", {"metaphlan_profile": "mpa4.2.6_vJan26"}, "2.3.2",
@@ -69,12 +69,13 @@ def test_versions_and_readme_flag_mixed_versions():
     assert "awscli" not in vers  # host-dependent noise
     assert vers["metaphlan"] == {"4.2.5": 2} and vers["git_commit"] == {"c1": 1, "c2": 1}
     cov = deliver.coverage(ITEMS, ["S1"], {"RS.a"})
-    text = deliver.readme("t", TODAY, REG, cov, vers, [("f.tsv", "doc")], ["abc123"])
+    text = deliver.readme("t", TODAY, REG, cov, vers, [("f.tsv", "doc")],
+                          deliver.Metadata(sources={"cmd": {"release": "abc123"}}, snapshot=5))
     assert "expires on **2027-01-15**" in text and "not a release" in text
     assert "**Mixed versions:** git_commit" in text
     assert "| metaphlan | 4.2.5 (2) |" in text and "cMD curation commit abc123" in text
     same = deliver.readme("t", TODAY, REG, cov, deliver.versions([json.loads(_manifest("a", "c1"))]),
-                          [], [])
+                          [], deliver.Metadata())
     assert "directly comparable" in same and "**not included**" in same
 
 
@@ -176,8 +177,8 @@ def test_build_writes_only_present_outputs(tmp_path, monkeypatch):
 
     monkeypatch.setattr(source, "locate", lambda w, v, k: None if k == "RS.c" else f"r2:x/{k}")
     monkeypatch.setattr(source, "fetch", fetch)
-    monkeypatch.setattr(deliver, "metadata", lambda samples: (
-        {"RS.a": {"disease": {"healthy"}, "zfield": {"1"}}}, ["abc"]))
+    monkeypatch.setattr(deliver, "metadata", lambda samples, olm: deliver.Metadata(
+        {"RS.a": {"disease": {"healthy"}, "zfield": {"1"}}}))
     d = deliver.build(REG, ITEMS, ["S1", "S2"], "t", tmp_path, today=TODAY)
 
     assert d == tmp_path / "t" / "2026-10-17"
@@ -252,7 +253,7 @@ def _build4(tmp_path, monkeypatch):
     items[0]["completed_at"] = "2026-10-17T20:44:05Z"
     monkeypatch.setattr(source, "locate", lambda w, v, k: f"r2:cmgd-raw/{w}/{v}/{k}")
     monkeypatch.setattr(source, "fetch", fetch)
-    monkeypatch.setattr(deliver, "metadata", lambda samples: ({}, []))
+    monkeypatch.setattr(deliver, "metadata", lambda samples, olm: deliver.Metadata())
     monkeypatch.setattr(deliver, "digest", lambda image: "sha256:f00" if "quay" in image else None)
     return deliver.build(REG4, items, ["ZhangX_2015", "baqlava_test"], "p", tmp_path,
                          today=TODAY), fetched
@@ -337,41 +338,129 @@ def test_methods_names_every_manifest_version(tmp_path, monkeypatch):
     assert "Kraken" not in text.split("## 5. How to cite")[1]  # run, but not delivered or cited
 
 
-def test_olm_columns_for_uncurated_samples_by_biosample_or_run(tmp_path, monkeypatch):
-    import duckdb
+M = "lake.cmgd_meta"
+OLM_ITEMS = [{**_item("RS.a", "completed", "S1"), "biosample_id": "SAMN1"},  # by BioSample
+             _item("RS.b", "completed", "S1"),                               # by run (SRRb)
+             _item("RS.g", "completed", "S1"),                               # cMD-curated: no olm_*
+             _item("RS.r", "completed", "S1")]                               # retired by Olm
 
-    wide = tmp_path / "wide.parquet"
-    duckdb.connect().execute(f"""COPY (SELECT * FROM (VALUES
-        ('SAMN1', 'healthy', 0.9, 'llm', 'adult'),
-        ('SRRb', 'disease', 0.5, 'curated', 'infant'),
-        ('SAMN9', 'never', 1.0, 'x', 'adult'))
-        t(sample_key, health_condition, health_condition__confidence,
-          health_condition__route, age_category)) TO '{wide}' (FORMAT parquet)""")
 
-    def fetch(prefix, sub):
-        key = prefix.rsplit("/", 1)[1]
-        return _manifest(key, "c1") if sub == "manifest.json" else None
+@pytest.fixture
+def meta_lake(tmp_path, monkeypatch):
+    """``lake.cmgd_meta`` with two Olm releases (R1 pinned) and two cMD commits (abc
+    pinned); returns ``connect()``, which is also what ``deliver`` opens."""
+    import cdsci.lake
 
+    settings = cdsci.lake.Settings(lake_backend="local", storage_base_uri=f"file://{tmp_path}/lake")
+    real = cdsci.lake.lake_connect
+
+    def connect(read_only=False):
+        return real(settings, read_only=read_only)
+
+    con = connect()
+    con.execute(f"CREATE SCHEMA {M}")
+    con.execute(f"""CREATE TABLE {M}.source_releases AS SELECT source, release, package_version, doi, license,
+        'https://example.org/' || release || '.zip' AS url, 'sha-' || release AS sha256, now() AS loaded_at, pinned
+        FROM (VALUES ('olm', 'R1', '1.0.0', '10.1/one', 'CC-BY-4.0', true),
+                     ('olm', 'R2', '2.0.0', NULL, 'CC-BY-4.0', false),
+                     ('cmd', 'abc', NULL, NULL, 'CC0-1.0', true), ('cmd', 'def', NULL, NULL, 'CC0-1.0', false))
+        t(source, release, package_version, doi, license, pinned)""")
+    con.execute(f"""CREATE TABLE {M}.olm_samples_wide AS SELECT * FROM (VALUES
+        ('R1', 'SAMN1', NULL, 'healthy', 0.9, 'R1', 'adult'), ('R2', 'SAMN1', NULL, 'IBD', 0.8, 'R3', 'adult'),
+        ('R1', 'SRRb', NULL, 'disease', 0.5, 'R2', 'infant'), ('R2', 'SRRb', NULL, 'disease', 0.5, 'R2', 'infant'),
+        ('R1', 'SRRg', NULL, 'curated', 1.0, 'R1', 'adult'), ('R1', 'SRRr', 'R1', 'stale', 1.0, 'R1', 'adult'))
+        t(release, sample_key, release_retired, health_condition, health_condition__confidence,
+          health_condition__route, age_category)""")
+    con.execute(f"CREATE TABLE {M}.sample_xref AS SELECT 'RS.g' AS readset_id, 'SRRg' AS run_accession")
+    con.execute(f"""CREATE TABLE {M}.sample_values AS SELECT 'cmd' AS source, release, 'g' AS sample,
+        ['SRRg'] AS run_accessions, 'disease' AS field, value, 'disease' AS source_field, value AS value_raw,
+        NULL::VARCHAR AS value_unit, NULL::VARCHAR AS value_ontology, 'c' AS curator
+        FROM (VALUES ('abc', 'cmd-old'), ('def', 'cmd-new')) t(release, value)""")
+    con.close()
+    monkeypatch.setattr(cdsci.lake, "lake_connect", connect)
     monkeypatch.setattr(source, "locate", lambda w, v, k: f"r2:x/{k}")
-    monkeypatch.setattr(source, "fetch", fetch)
-    monkeypatch.setattr(deliver, "metadata", lambda samples: ({"RS.g": {"disease": {"cmd"}}}, ["abc"]))
-    items = [{**_item("RS.a", "completed", "S1"), "biosample_id": "SAMN1"},  # by BioSample
-             _item("RS.b", "completed", "S1"),                                # by run (SRRb)
-             _item("RS.g", "completed", "S1")]                                # cMD-curated: no olm_*
-    d = deliver.build(REG, items, ["S1"], "t", tmp_path, today=TODAY,
-                      olm=deliver.olm_source(tmp_path / "cache" / "w.parquet", str(wide)))
+    monkeypatch.setattr(source, "fetch", lambda prefix, sub: _manifest(prefix.rsplit("/", 1)[1], "c1")
+                        if sub == "manifest.json" else None)
+    return connect
 
+
+def _pin(con, **pins):
+    for src, release in pins.items():
+        con.execute(f"UPDATE {M}.source_releases SET pinned = (release = ?) WHERE source = ?", [release, src])
+
+
+def _olm_build(out, olm=True):
+    d = deliver.build(REG, OLM_ITEMS, ["S1"], "t", out, today=TODAY, olm=olm)
     samples = {s["readset_id"]: s for s in
                csv.DictReader(deliver.read_text(d / "samples.tsv.gz"), delimiter="\t")}
+    return samples, " ".join((d / "README.md").read_text().split()), (d / "METHODS.md").read_text()
+
+
+def test_olm_columns_for_uncurated_samples_by_biosample_or_run(tmp_path, meta_lake):
+    samples, _, _ = _olm_build(tmp_path / "out")
     assert list(samples["RS.a"])[-4:] == ["olm_health_condition", "olm_health_condition__confidence",
                                           "olm_health_condition__route", "olm_age_category"]
     assert (samples["RS.a"]["olm_health_condition"], samples["RS.a"]["olm_age_category"]) == (
         "healthy", "adult")
-    assert samples["RS.b"]["olm_health_condition__route"] == "curated"
-    assert samples["RS.g"]["olm_health_condition"] == "" and samples["RS.g"]["disease"] == "cmd"
-    assert (tmp_path / "cache" / "w.parquet").exists()
-    assert deliver.OLM_RELEASE in (d / "README.md").read_text()
-    assert deliver.OLM_CITATION in (d / "METHODS.md").read_text()
+    assert samples["RS.b"]["olm_health_condition__route"] == "R2"
+    assert samples["RS.g"]["olm_health_condition"] == "" and samples["RS.g"]["disease"] == "cmd-old"
+    assert samples["RS.r"]["olm_health_condition"] == ""  # retired, as in olm_sample_values
+    samples, readme, methods_md = _olm_build(tmp_path / "no-olm", olm=False)
+    assert "olm_health_condition" not in samples["RS.a"] and samples["RS.g"]["disease"] == "cmd-old"
+    assert "Microbiome Repo" not in readme + methods_md
+
+
+def test_metadata_attribution_follows_the_pinned_release(tmp_path, meta_lake):
+    """The release, package, DOI and sha256 named are those of the values delivered (#331)."""
+    samples, readme, methods_md = _olm_build(tmp_path / "r1")
+    assert samples["RS.a"]["olm_health_condition"] == "healthy"
+    cite = "Microbiome Repo, release R1 (data package 1.0.0), OlmLab, doi:10.1/one, CC-BY-4.0"
+    assert readme.count(cite) == 2 and cite in methods_md
+    assert "release `R1`" in readme and "https://example.org/R1.zip, sha256 `sha-R1`" in readme
+    assert "cMD curation commit abc" in readme
+
+    con = meta_lake()
+    _pin(con, olm="R2", cmd="def")
+    sid = con.sql("SELECT max(snapshot_id) FROM lake.snapshots()").fetchall()[0][0]
+    con.close()
+    samples, readme, methods_md = _olm_build(tmp_path / "r2")
+    assert samples["RS.a"]["olm_health_condition"] == "IBD" and samples["RS.g"]["disease"] == "cmd-new"
+    cite = "Microbiome Repo, release R2 (data package 2.0.0), OlmLab, CC-BY-4.0"
+    assert readme.count(cite) == 2 and cite in methods_md
+    assert "sha256 `sha-R2`" in readme and f"lake snapshot {sid})" in readme
+    assert "cMD curation commit def" in readme
+    assert "release R1" not in readme + methods_md and "sha-R1" not in readme
+
+
+def test_metadata_is_read_at_one_snapshot(tmp_path, meta_lake, monkeypatch):
+    """A pin move or reload between the reads doesn't reach the deliverable."""
+    real, moved = publish._source_releases, []
+
+    def then_move(con, sid):
+        rows = real(con, sid)
+        _pin(con, olm="R2", cmd="def")
+        con.execute(f"UPDATE {M}.olm_samples_wide SET health_condition = 'reloaded'")
+        moved.append(sid)
+        return rows
+
+    # writable, so the hook can change the lake on the connection the build reads with
+    monkeypatch.setattr("cdsci.lake.lake_connect", lambda read_only: meta_lake())
+    monkeypatch.setattr(publish, "_source_releases", then_move)
+    samples, readme, _ = _olm_build(tmp_path / "out")
+    assert moved
+    assert samples["RS.a"]["olm_health_condition"] == "healthy" and samples["RS.g"]["disease"] == "cmd-old"
+    assert "release `R1`" in readme and "commit abc" in readme and f"lake snapshot {moved[0]})" in readme
+
+
+def test_unreachable_lake_means_no_metadata_and_no_attribution(tmp_path, meta_lake, monkeypatch, capsys):
+    def down(read_only):
+        raise OSError("lake down")
+
+    monkeypatch.setattr("cdsci.lake.lake_connect", down)
+    samples, readme, methods_md = _olm_build(tmp_path / "out")
+    assert not [c for c in samples["RS.a"] if c.startswith("olm_") or c == "disease"]
+    assert "**not included**" in readme and "Microbiome Repo" not in readme + methods_md
+    assert "lake down" in capsys.readouterr().err
 
 
 def test_record_delivery_replaces_same_day_row(tmp_path):

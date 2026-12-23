@@ -3,10 +3,10 @@ as wide TSVs a requester can open without the lake.
 
 Not a release (ADR-0011): no DOI, not immutable, and it may be deleted (an R2
 lifecycle rule on ``deliverables/`` expires it; the README states the date).
-The build reads the v2 jobs API and ``cmgd-raw`` (``source``), plus cMD's curated
-sample metadata from ``lake.cmgd_meta`` when the lake is reachable, and Olm's
-Microbiome Repo wide table for samples cMD hasn't curated (``olm_*`` columns). It never
-touches the lake's result tables, ``releases/`` or ``index.json``.
+The build reads the v2 jobs API and ``cmgd-raw`` (``source``), plus, when the lake is
+reachable, sample metadata from the pinned releases in ``lake.cmgd_meta``: cMD's
+curation, and Olm's Microbiome Repo for samples cMD hasn't curated (``olm_*`` columns).
+It never touches the lake's result tables, ``releases/`` or ``index.json``.
 
   <out>/<name>/<YYYY-MM-DD>/  index.html, README.md, METHODS.md, samples.tsv.gz,
                               coverage.tsv.gz, metaphlan_<profile>.tsv.gz,
@@ -33,7 +33,7 @@ import tarfile
 from collections import Counter, defaultdict
 from collections.abc import Callable, Iterable, Iterator, Sequence
 from concurrent.futures import ThreadPoolExecutor
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import UTC, date, datetime, timedelta
 from html import escape
 from pathlib import Path
@@ -70,11 +70,7 @@ SAMPLE_COLUMNS = ("readset_id", "run_accessions", "collection", *QC_COLUMNS,
                   "qc_low_feature_tables", "git_revision", "run_name", "run_started",
                   "completed_at", "run_url", "raw_url", "genefamilies_url")
 LOW_FEATURE_LIST = 20  # samples the low-feature caveat names; all are in samples.tsv.gz
-# Olm's Microbiome Repo per-sample table (CC-BY-4.0), for samples with no cMD curation.
-OLM_WIDE_URL = "https://microbiomerepo.com/data/gut_sample_metadata_wide.parquet"
-# ponytail: pinned by hand; read VERSION.json beside the parquet if releases move often.
-OLM_RELEASE = "R2026.25"
-OLM_CITATION = methods.OLM_CITATION
+# Olm's Microbiome Repo per-sample fields (CC-BY-4.0), for samples with no cMD curation.
 OLM_FIELDS = ("health_condition", "health_condition_detail", "age_category",
               "age_at_collection_days", "sex", "country", "antibiotic_exposure", "subject_id",
               "timepoint_label")
@@ -356,8 +352,7 @@ def sample_summary(samples: Sequence[dict], cov: list[dict]) -> list[list[str]]:
 
 def readme(name: str, today: date, reg: Registration, cov: list[dict],
            vers: dict[str, Counter], files: list[tuple[str, str]],
-           meta_releases: Sequence[str], notes: Sequence[str] = (),
-           samples: Sequence[dict] = (), olm_n: int = 0) -> str:
+           meta: Metadata, notes: Sequence[str] = (), samples: Sequence[dict] = ()) -> str:
     expires = today + timedelta(days=EXPIRY_DAYS)
     mixed = sorted(t for t, c in vers.items() if len(c) > 1)
     comparability = (
@@ -367,14 +362,19 @@ def readme(name: str, today: date, reg: Registration, cov: list[dict],
         "Every delivered sample ran the same pipeline commit, tools and reference databases, "
         "so the samples are directly comparable with each other.")
     dbs = DATABASES.get((reg.workflow_id, reg.version))
-    meta = (f"cMD curation commit {', '.join(meta_releases)} (the pinned release in "
-            "`lake.cmgd_meta`)" if meta_releases else
-            "**not included**: the metadata store was unreachable when this was built")
+    cmd_src, olm_src = meta.sources.get("cmd"), meta.sources.get("olm") if meta.olm else None
+    cmd = (f"cMD curation commit {cmd_src['release']} (the pinned release in "
+           f"`lake.cmgd_meta`, lake snapshot {meta.snapshot})" if cmd_src else
+           "**not included**: the metadata store was unreachable when this was built, or "
+           "had no pinned cMD release")
+    olm_cite = methods.olm_citation(olm_src) if olm_src else ""
     olm = (f"""
-- `olm_*` columns ({olm_n} samples without cMD curation): Olm's Microbiome Repo
-  values, release `{OLM_RELEASE}`, matched on BioSample or run. Each field has
+- `olm_*` columns ({len(meta.olm)} samples without cMD curation): Olm's Microbiome Repo
+  values, release `{olm_src['release']}` (the pinned release in `lake.cmgd_meta`, lake
+  snapshot {meta.snapshot}), matched on BioSample or run. Each field has
   `__confidence` and `__route` columns, as Olm gives them; `;` joins several values.
-  Source: {OLM_CITATION}.""" if olm_n else "")
+  Source: {olm_cite}.
+  Data package {olm_src['url']}, sha256 `{olm_src['sha256']}`.""" if olm_src else "")
     return f"""# curatedMetagenomicData deliverable: {name} ({today})
 
 **This is not a release.** It has no DOI, it is not immutable and it **may be
@@ -444,7 +444,7 @@ per sample (`readset_id`), one column per feature.
   unstratified (`_relab_unstratified`, `_stratified` and `_cpm` siblings sit next to it).
 - Every further column is a curatedMetagenomicData curation field, named and valued
   exactly as the curation sheet gives it (several values are `;`-joined). Source:
-  {meta}.{olm}
+  {cmd}.{olm}
 
 ## coverage.tsv.gz
 
@@ -456,7 +456,7 @@ claimed, submitted or running.
 ## How to cite
 
 {publish.CITATION["cmgd"]}
-{f"{chr(10)}For the `olm_*` columns: {OLM_CITATION}.{chr(10)}" if olm_n else ""}
+{f"{chr(10)}For the `olm_*` columns: {olm_cite}.{chr(10)}" if olm_src else ""}
 Cite the tools too: `METHODS.md` section 5.
 """
 
@@ -577,80 +577,78 @@ def _collect(reg: Registration, item: dict, outs: list[Output]):
     return manifest, profiles, prefix
 
 
-def metadata(samples: list[tuple[str, str, str]]) -> tuple[dict[str, dict[str, set]], list[str]]:
-    """cMD curated metadata per readset (``samples``: (study_name, key, readset_id)),
-    with publish's ``sample_metadata_cmd`` query; and the cMD releases read. Empty,
-    with a warning, when the lake isn't reachable: metadata is optional here."""
+@dataclass(frozen=True)
+class Metadata:
+    """Sample metadata read from ``lake.cmgd_meta`` at one snapshot. ``sources``: the
+    pinned ``source_releases`` row per source the values came from."""
+    cmd: dict[str, dict[str, set]] = field(default_factory=dict)
+    olm: dict[str, dict[str, str]] = field(default_factory=dict)
+    sources: dict[str, dict] = field(default_factory=dict)
+    snapshot: int | None = None
+
+
+def metadata(samples: list[tuple[str, str, str | None, str | None]], olm: bool = False) -> Metadata:
+    """Metadata per sample (``samples``: (study_name, readset_id, ';'-joined runs,
+    BioSample)) from the pinned source releases, as a release reads them (``publish``):
+    cMD curation with its ``sample_metadata_cmd`` query and, with ``olm``, Olm's values
+    for the samples cMD hasn't curated. Empty, with a warning, when the lake isn't
+    reachable: metadata is optional here."""
     try:
         from cdsci.lake import lake_connect  # type: ignore[import-untyped]
 
         con = lake_connect(read_only=True)
         try:
+            sid = con.sql("SELECT max(snapshot_id) FROM lake.snapshots()").fetchone()[0]
+            sources = {r["source"]: r for r in publish._source_releases(con, sid)}
             con.execute("CREATE TEMP TABLE deliver_samples "
                         "(study_name VARCHAR, sample_key VARCHAR, readset_id VARCHAR)")
-            con.executemany("INSERT INTO deliver_samples VALUES (?, ?, ?)", samples)
-            sql = publish.META_TABLES["sample_metadata_cmd"][1].format(
-                meta=f"lake.{publish.META_SCHEMA}", samples="deliver_samples")
-            rows = con.sql(f"SELECT sample_key, source_field, value_raw, release FROM ({sql})"
-                           ).fetchall()
+            con.executemany("INSERT INTO deliver_samples VALUES (?, ?, ?)",
+                            [(study, k, k) for study, k, _, _ in samples])
+            sql = publish._meta_select(publish.META_TABLES["sample_metadata_cmd"][1], sid,
+                                       "deliver_samples")
+            cmd: dict[str, dict[str, set]] = defaultdict(lambda: defaultdict(set))
+            for key, name, value in con.sql(
+                    f"SELECT sample_key, source_field, value_raw FROM ({sql})").fetchall():
+                if value not in (None, ""):
+                    cmd[key][name].add(value)
+            olm_values: dict[str, dict[str, str]] = {}
+            if olm and "olm" in sources:
+                olm_values = olm_metadata(con, sid, sources["olm"]["release"],
+                                          [(k, runs, bs) for _, k, runs, bs in samples if k not in cmd])
+            elif olm:
+                print("warning: no Olm metadata (no pinned release in lake.cmgd_meta)",
+                      file=sys.stderr)
         finally:
             con.close()
     except Exception as e:  # noqa: BLE001 -- any lake failure means "no metadata"
-        print(f"warning: samples.tsv has no curated metadata (lake.cmgd_meta: {e})",
+        print(f"warning: samples.tsv has no sample metadata (lake.cmgd_meta: {e})",
               file=sys.stderr)
-        return {}, []
-    out: dict[str, dict[str, set]] = defaultdict(lambda: defaultdict(set))
-    for key, field, value, _ in rows:
-        if value not in (None, ""):
-            out[key][field].add(value)
-    return out, sorted({r[3] for r in rows})
+        return Metadata()
+    return Metadata(cmd, olm_values, sources, sid)
 
 
-def olm_source(cache: Path | str | None, url: str = OLM_WIDE_URL) -> str:
-    """Where to read Olm's wide table: ``cache`` (downloaded there first if missing),
-    else ``url`` over httpfs."""
-    if cache is None:
-        return url
-    cache = Path(cache)
-    if not cache.exists():
-        import duckdb
-
-        cache.parent.mkdir(parents=True, exist_ok=True)
-        tmp = cache.with_suffix(".part")
-        duckdb.connect().execute(f"COPY (FROM read_parquet('{url}')) TO '{tmp}' (FORMAT parquet)")
-        tmp.rename(cache)
-    return str(cache)
-
-
-def olm_metadata(samples: list[tuple[str, str | None, str | None]],
-                 src: str) -> dict[str, dict[str, str]]:
-    """Olm wide-table values per sample (``samples``: (key, ';'-joined runs, BioSample)),
-    as ``olm_<field>``, ``olm_<field>__confidence`` and ``olm_<field>__route`` columns.
-    Olm keys a row by its BioSample, or by its run when it has none, so a sample
-    matches on either. Empty, with a warning, when the table can't be read."""
-    if not samples:
+def olm_metadata(con, sid: int, release: str,
+                 samples: list[tuple[str, str | None, str | None]]) -> dict[str, dict[str, str]]:
+    """One Olm release's wide-table values per sample (``samples``: (key, ';'-joined
+    runs, BioSample)), as ``olm_<field>``, ``olm_<field>__confidence`` and
+    ``olm_<field>__route`` columns. Olm keys a row by its BioSample, or by its run when
+    it has none, so a sample matches on either. Rows Olm has retired are left out, as
+    in ``olm_sample_values``."""
+    want = [(k, a) for k, runs, bs in samples for a in {*(runs or "").split(";"), bs} if a]
+    if not want:
         return {}
-    try:
-        import duckdb
-
-        con = duckdb.connect()
-        try:
-            have = {r[0] for r in con.execute(f"DESCRIBE FROM read_parquet('{src}')").fetchall()}
-            cols = [c for f in OLM_FIELDS for c in (f, f"{f}__confidence", f"{f}__route")
-                    if c in have]
-            con.execute("CREATE TEMP TABLE want (key VARCHAR, olm_key VARCHAR)")
-            con.executemany("INSERT INTO want VALUES (?, ?)", [
-                (k, a) for k, runs, bs in samples for a in {*(runs or "").split(";"), bs} if a])
-            sel = ", ".join(f'string_agg(DISTINCT w."{c}"::VARCHAR, \';\' ORDER BY w."{c}"::VARCHAR)'
-                            for c in cols)
-            rows = con.execute(f"SELECT want.key, {sel} FROM want JOIN read_parquet('{src}') w "
-                               "ON w.sample_key = want.olm_key GROUP BY want.key").fetchall()
-        finally:
-            con.close()
-    except Exception as e:  # noqa: BLE001 -- metadata is optional here
-        print(f"warning: no Olm metadata ({src}: {e})", file=sys.stderr)
-        return {}
-    return {r[0]: {f"olm_{c}": v for c, v in zip(cols, r[1:]) if v is not None} for r in rows}
+    wide_at = publish._meta_at("olm_samples_wide", sid)
+    have = {r[0] for r in con.execute(f"DESCRIBE SELECT * FROM {wide_at}").fetchall()}
+    cols = [c for f in OLM_FIELDS for c in (f, f"{f}__confidence", f"{f}__route") if c in have]
+    con.execute("CREATE TEMP TABLE want (key VARCHAR, olm_key VARCHAR)")
+    con.executemany("INSERT INTO want VALUES (?, ?)", want)
+    sel = ", ".join(f'string_agg(DISTINCT w."{c}"::VARCHAR, \';\' ORDER BY w."{c}"::VARCHAR)'
+                    for c in cols)
+    rows = con.execute(f"SELECT want.key, {sel} FROM want JOIN {wide_at} w "
+                       "ON w.sample_key = want.olm_key WHERE w.release = ? "
+                       "AND w.release_retired IS NULL GROUP BY want.key", [release]).fetchall()
+    out = {r[0]: {f"olm_{c}": v for c, v in zip(cols, r[1:]) if v is not None} for r in rows}
+    return {k: v for k, v in out.items() if v}
 
 
 def _links(reg: Registration, item: dict, prefix: str, manifest: dict) -> dict:
@@ -669,10 +667,10 @@ def _links(reg: Registration, item: dict, prefix: str, manifest: dict) -> dict:
 
 
 def build(reg: Registration, items: list[dict], collections: Sequence[str], name: str,
-          out: Path | str, today: date | None = None, olm: str | None = None) -> Path:
+          out: Path | str, today: date | None = None, olm: bool = False) -> Path:
     """Write the deliverable into ``<out>/<name>/<date>/`` (replacing a same-day
-    build) and return that directory. ``olm`` (a parquet path or URL, see
-    ``olm_source``) adds Olm's metadata for samples without cMD curation."""
+    build) and return that directory. ``olm`` adds Olm's metadata for samples without
+    cMD curation."""
     for n in (name, *collections):
         if not export.SAFE_NAME.match(n):
             raise ValueError(f"bad name {n!r}")
@@ -705,14 +703,13 @@ def build(reg: Registration, items: list[dict], collections: Sequence[str], name
                       .replace("  ", " ")))
 
     in_scope = {k: sorted(wanted & set(i["collections"])) for k, (i, _) in got.items()}
-    meta, meta_releases = metadata([(cs[0], k, k) for k, cs in in_scope.items()])
-    fields = sorted({f for m in meta.values() for f in m},
+    meta = metadata([(in_scope[k][0], k, i.get("ncbi_accession"), i.get("biosample_id"))
+                     for k, (i, _) in got.items()], olm)
+    fields = sorted({f for m in meta.cmd.values() for f in m},
                     key=lambda f: (FIRST_FIELDS.index(f) if f in FIRST_FIELDS else len(FIRST_FIELDS), f))
-    olm_meta = olm_metadata([(k, i.get("ncbi_accession"), i.get("biosample_id"))
-                             for k, (i, _) in got.items() if k not in meta], olm) if olm else {}
     olm_fields = [c for f in OLM_FIELDS for c in (f"olm_{f}", f"olm_{f}__confidence",
                                                   f"olm_{f}__route")
-                  if any(c in m for m in olm_meta.values())]
+                  if any(c in m for m in meta.olm.values())]
     mids, low = low_features(tables)
     samples, qc_rows, manifests = [], [], []
     for k, (i, (raw, _, prefix)) in sorted(got.items(), key=lambda kv: (in_scope[kv[0]], kv[0])):
@@ -725,8 +722,8 @@ def build(reg: Registration, items: list[dict], collections: Sequence[str], name
                         **{c: qc.get(c) for c in QC_COLUMNS},
                         "qc_low_feature_tables": ",".join(low.get(k, ())),
                         **_links(reg, i, prefix, manifest),
-                        **{f: ";".join(sorted(meta.get(k, {}).get(f, ()))) for f in fields},
-                        **{f: olm_meta.get(k, {}).get(f) for f in olm_fields}})
+                        **{f: ";".join(sorted(meta.cmd.get(k, {}).get(f, ()))) for f in fields},
+                        **{f: meta.olm.get(k, {}).get(f) for f in olm_fields}})
     write_tsv(d / "samples.tsv.gz", [*SAMPLE_COLUMNS, *fields, *olm_fields],
               [list(s.values()) for s in samples])
     cov = coverage(items, collections, set(got))
@@ -750,12 +747,10 @@ def build(reg: Registration, items: list[dict], collections: Sequence[str], name
     notes = caveats(reg, vers, expires, mids, low)
     paragraphs = methods.prose(manifests, vers, dbs, qc_rows)
     conts = containers(reg, manifests, today)
-    olm_n = len(olm_meta) if olm_fields else 0
-    (d / "README.md").write_text(readme(name, today, reg, cov, vers, files, meta_releases, notes,
-                                              samples, olm_n))
+    (d / "README.md").write_text(readme(name, today, reg, cov, vers, files, meta, notes, samples))
     (d / "METHODS.md").write_text(methods.render(name, today, expires, reg, cov, len(samples),
                                                  paragraphs, vers, conts, dbs, profile_files,
-                                                 notes, olm=bool(olm_n)))
+                                                 notes, olm=meta.sources["olm"] if meta.olm else None))
     (d / "index.html").write_text(index_html(name, today, reg, cov, d, files, paragraphs, vers,
                                              conts, notes, samples))
     write_manifest(d, name, today)
