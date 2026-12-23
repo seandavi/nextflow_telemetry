@@ -314,7 +314,9 @@ api.post("/workflows", describeRoute({ summary: "Register (upsert) a workflow ve
 api.get("/workflows", describeRoute({ summary: "List workflow versions", tags: ["workflows"], responses: { "200": { description: "OK", content: { "application/json": { schema: resolver(z.array(S.Workflow)) } } } } }), async (c) => c.json(await (await store(c)).listWorkflows(c.req.query("status") ?? null)));
 
 api.get("/workflows/:pk{[0-9]+}", describeRoute({ summary: "One workflow version by pk", tags: ["workflows"], responses: { "200": { description: "OK", content: { "application/json": { schema: resolver(S.Workflow) } } }, "404": { description: "Unknown workflow" } } }), async (c) => {
-  const row = await (await store(c)).getWorkflow(workflowPk(c));
+  const pk = int4Param(c.req.param("pk"));
+  if (pk === null) return notFoundWorkflow(c);
+  const row = await (await store(c)).getWorkflow(pk);
   return row ? c.json(row) : notFoundWorkflow(c);
 });
 
@@ -323,24 +325,31 @@ api.patch("/workflows/:pk{[0-9]+}/status", describeRoute({ summary: "Pause, resu
   if (!["active", "paused", "retired"].includes(status)) {
     return c.json({ detail: "status must be one of: active, paused, retired" }, 422);
   }
-  const row = await (await store(c)).updateWorkflowStatus(workflowPk(c), status);
+  const pk = int4Param(c.req.param("pk"));
+  if (pk === null) return notFoundWorkflow(c);
+  const row = await (await store(c)).updateWorkflowStatus(pk, status);
   return row ? c.json(row) : notFoundWorkflow(c);
 });
 
 api.patch("/workflows/:pk{[0-9]+}/revision", describeRoute({ summary: "Move the git revision without forcing reprocessing (ADR-0004)", tags: ["workflows"], requestBody: { content: { "application/json": { schema: resolver(S.WorkflowRevisionRequest) } } }, responses: { "200": { description: "OK", content: { "application/json": { schema: resolver(S.Workflow) } } } } }), async (c) => {
   const { revision } = await json(c);
   if (!revision) return c.json({ detail: "revision is required" }, 422);
-  const row = await (await store(c)).updateWorkflowRevision(workflowPk(c), revision);
+  const pk = int4Param(c.req.param("pk"));
+  if (pk === null) return notFoundWorkflow(c);
+  const row = await (await store(c)).updateWorkflowRevision(pk, revision);
   return row ? c.json(row) : notFoundWorkflow(c);
 });
 
 api.get("/workflows/:pk{[0-9]+}/job-summary", describeRoute({ summary: "Job counts by status", tags: ["workflows"], responses: { "200": { description: "OK", content: { "application/json": { schema: resolver(S.JobSummary) } } } } }), async (c) => {
-  const row = await (await store(c)).jobSummary(workflowPk(c));
+  const pk = int4Param(c.req.param("pk"));
+  if (pk === null) return notFoundWorkflow(c);
+  const row = await (await store(c)).jobSummary(pk);
   return row ? c.json(row) : notFoundWorkflow(c);
 });
 
 api.get("/workflows/:pk{[0-9]+}/jobs", describeRoute({ summary: "A registration's jobs in id order, keyset-paged (?status=&after=<job_id>&limit=)", tags: ["workflows"], responses: { "200": { description: "OK", content: { "application/json": { schema: resolver(S.JobList) } } }, "404": { description: "Unknown workflow" } } }), async (c) => {
-  const pk = workflowPk(c);
+  const pk = int4Param(c.req.param("pk"));
+  if (pk === null) return notFoundWorkflow(c);
   const ctl = await store(c);
   if (!(await ctl.getWorkflow(pk))) return notFoundWorkflow(c);
   const limit = clamp(num(c.req.query("limit"), 1000), 1, 5000);
@@ -913,14 +922,9 @@ function clamp(n: number, lo: number, hi: number): number {
   return Math.min(hi, Math.max(lo, Math.trunc(n)));
 }
 
-/** An integer query value inside int4; else null (Postgres would fail the query on it). */
+/** An integer path or query value inside int4; else null (Postgres would fail the query on it). */
 function int4Param(v: string): number | null {
   return /^-?\d+$/.test(v) && S.Int4.safeParse(Number(v)).success ? Number(v) : null;
-}
-
-/** The `:pk` path parameter. Past int4 it is 0, which no workflow has, so the route answers its usual 404. */
-function workflowPk(c: any): number {
-  return int4Param(c.req.param("pk")) ?? 0;
 }
 
 /** The true spellings FastAPI accepted on these routes; anything else, or absent, is false. */

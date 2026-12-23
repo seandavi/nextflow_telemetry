@@ -135,7 +135,10 @@ describe("request values", () => {
     expect((await sql(`select status from runs`))[0].status).toBe("running");
   });
 
-  it("answers 404 for a workflow pk outside int4", async () => {
+  it("answers 404 for a workflow pk outside int4, and touches no workflow, not even one with id 0", async () => {
+    await seed(0);
+    await sql(`update workflows set id = 0 where id = $1`, [pk]);
+    const before = await sql(`select * from workflows`);
     const path = "/api/workflows/2147483648";
     for (const res of [
       await get(path),
@@ -147,6 +150,7 @@ describe("request values", () => {
       expect(res.status, res.url).toBe(404);
       expect(await res.json()).toEqual({ detail: "Workflow 2147483648 not found" });
     }
+    expect(await sql(`select * from workflows`)).toEqual(before);
   });
 
   it("truncates and clamps the jobs cursor and the list offsets", async () => {
