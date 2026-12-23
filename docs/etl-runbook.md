@@ -21,7 +21,8 @@ has an `OutputSpec` (`etl/specs.py`):
    A larger backlog is worked through in rotation, oldest first: each tick starts
    after the last sample the previous one attempted (`ops` watermark
    `<workflow_id>/<version>/tick`) and wraps around, so failing samples can't
-   block the others.
+   block the others. Samples completed during a rotation wait for the next one, so
+   new arrivals can't put off the retry of older samples.
 3. Per sample (8 in parallel): finds `MARK_COMPLETE` under
    `r2:cmgd-raw/<workflow_id>/<version>/<key>/`, then, for `cmgd_nextflow 2.2.1`
    only, under the legacy GCS base `gs1:cmgd-data/results/cMDv4/`. Never LISTs.

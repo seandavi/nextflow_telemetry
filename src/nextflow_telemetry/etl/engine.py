@@ -35,8 +35,10 @@ def next_window(con: duckdb.DuckDBPyConnection, reg: Registration, todo: list[Co
                 limit: int) -> list[CompletedJob]:
     """The ``limit`` pending jobs a tick attempts. When the backlog doesn't fit, each
     tick continues where the previous one stopped and wraps around, so samples that
-    keep failing can't keep the others from their turn. The cursor (an ops watermark
-    of its own) moves before the attempt, so an aborted tick moves on too."""
+    keep failing can't keep the others from their turn. A rotation ends at the newest
+    job present when it began (``until``): later arrivals wait for the next one, so
+    they can't put off the wrap. The cursor (an ops watermark of its own) moves
+    before the attempt, so an aborted tick moves on too."""
     if len(todo) <= limit:
         return todo
 
@@ -46,10 +48,16 @@ def next_window(con: duckdb.DuckDBPyConnection, reg: Registration, todo: list[Co
     todo = sorted(todo, key=position)
     name = f"{reg.workflow_id}/{reg.version}/tick"
     cursor = ops.get_watermark(con, lake.SOURCE.name, name)
-    start = next((i for i, j in enumerate(todo) if cursor and position(j) > cursor["after"]), 0)
-    window = (todo[start:] + todo[:start])[:limit]
+
+    def in_rotation(j: CompletedJob) -> bool:
+        return bool(cursor) and cursor["after"] < position(j) <= cursor["until"]
+
+    rest = [j for j in todo if in_rotation(j)]
+    until = cursor["until"] if cursor and len(rest) >= limit else position(todo[-1])
+    window = (rest + [j for j in todo if not in_rotation(j)])[:limit]
     if window:
-        ops.set_watermark(con, lake.SOURCE.name, name, {"after": position(window[-1])})
+        ops.set_watermark(con, lake.SOURCE.name, name,
+                          {"after": position(window[-1]), "until": until})
     return window
 
 

@@ -6,6 +6,7 @@ Postgres.
 """
 from __future__ import annotations
 
+import dataclasses
 import gzip
 import hashlib
 import json
@@ -291,7 +292,41 @@ def test_failures_filling_the_tick_limit_do_not_starve_others(storage, con, monk
     # The failed ones get their turn again, also when the rotation has to wrap.
     windows = [[j.sample_key for j in engine.next_window(
         con, H39, [job(k, None) for k in ("RS.a-bad", "RS.b-bad", "RS.e-bad")], 2)] for _ in range(2)]
-    assert windows == [["RS.e-bad", "RS.a-bad"], ["RS.b-bad", "RS.e-bad"]]
+    assert windows == [["RS.a-bad", "RS.b-bad"], ["RS.e-bad", "RS.a-bad"]]
+
+
+def test_new_arrivals_do_not_put_off_the_retry_of_older_samples(storage, con):
+    """With a newer completion before every tick there is always a job after the
+    cursor; the rotation must wrap back to the oldest sample all the same."""
+    r2, _ = storage
+    lost = r2 / "cmgd_humann3.9" / "2.3.0" / "RS.old" / "full_data/kraken/bracken.genus.txt.gz"
+    jobs = []
+
+    def arrive(key):
+        publish(r2, H39, key, manifest_230("humann3.9", "mpa4.1.1_vJun23"), H39_FILES)
+        jobs.append(dataclasses.replace(
+            job(key, None), completed_at=f"2026-10-07T00:00:{len(jobs):02d}Z"))
+
+    def tick():
+        todo = engine.pending(jobs, lake.ingested_keys(con, "cmgd_humann3.9", "2.3.0"))
+        window = engine.next_window(con, H39, todo, 1)
+        assert len(window) == 1
+        engine.process(con, H39, window)
+        return window[0].sample_key
+
+    for key in ("RS.old", "RS.new0", "RS.new1"):
+        arrive(key)
+    content = lost.read_bytes()
+    lost.unlink()
+    assert tick() == "RS.old"
+    lost.write_bytes(content)  # repaired
+
+    attempts = []
+    for i in range(2, 5):
+        arrive(f"RS.new{i}")
+        attempts.append(tick())
+    assert attempts == ["RS.new0", "RS.new1", "RS.old"]
+    assert "RS.old" in lake.ingested_keys(con, "cmgd_humann3.9", "2.3.0")
 
 
 def test_batches_are_ops_runs_with_attributed_snapshots(storage, con):
