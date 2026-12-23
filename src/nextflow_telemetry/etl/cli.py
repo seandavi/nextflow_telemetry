@@ -146,10 +146,12 @@ def cmd_publish(a) -> None:
     with httpx.Client(timeout=60) as client:
         reg = next((r for r in v2.registrations(client)
                     if (r.workflow_id, r.version) == (workflow_id, version)), None)
+        jobs_read_at = datetime.now(UTC) if reg else None  # None: no jobs request made
         jobs = v2.completed_jobs(client, reg) if reg else []
     con = lake_connect(read_only=True)
     try:
-        m = publish.publish(con, workflow_id, version, a.out, jobs=jobs, registration=reg)
+        m = publish.publish(con, workflow_id, version, a.out, jobs=jobs, registration=reg,
+                            jobs_read_at=jobs_read_at)
     finally:
         con.close()
     rows = {t["name"]: t["row_count"] for t in m["tables"]}
@@ -174,11 +176,13 @@ def cmd_bucketed(a) -> None:
     with httpx.Client(timeout=60) as client:
         reg = next((r for r in v2.registrations(client)
                     if (r.workflow_id, r.version) == (workflow_id, version)), None)
+        jobs_read_at = datetime.now(UTC) if reg else None  # None: no jobs request made
         jobs = v2.completed_jobs(client, reg) if reg else []
     con = lake_connect(read_only=True)
     try:
         m = bucketed.release(con, workflow_id, version, a.out, jobs=jobs, registration=reg,
-                             bucket_samples=a.bucket_samples, target_bytes=a.target_mb * 1_000_000,
+                             jobs_read_at=jobs_read_at, bucket_samples=a.bucket_samples,
+                             target_bytes=a.target_mb * 1_000_000,
                              memory_limit=a.memory_limit, threads=a.threads,
                              exclude_studies=a.exclude_study)
     finally:

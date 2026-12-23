@@ -437,19 +437,54 @@ def _snapshot(con: duckdb.DuckDBPyConnection, table: str, sid: int, workflow_id:
             params={"w": workflow_id, "v": version}).write_parquet(str(out))
 
 
-def _has_meta(con: duckdb.DuckDBPyConnection, name: str) -> bool:
-    """Whether ``lake.cmgd_meta.<name>`` (table or view) exists."""
+def _has_meta(con: duckdb.DuckDBPyConnection, name: str, sid: int) -> bool:
+    """Whether ``lake.cmgd_meta.<name>`` (table or view) exists at snapshot ``sid``.
+    ``duckdb_tables()``/``duckdb_views()`` only list the current state, so this reads
+    the DuckLake catalog."""
+    meta = "__ducklake_metadata_lake"
+    live = "{0}.begin_snapshot <= $sid AND ({0}.end_snapshot IS NULL OR {0}.end_snapshot > $sid)"
     return con.execute(
-        "SELECT count(*) FROM (SELECT table_name AS n FROM duckdb_tables() WHERE "
-        "database_name = 'lake' AND schema_name = $s UNION ALL SELECT view_name FROM "
-        "duckdb_views() WHERE database_name = 'lake' AND schema_name = $s) WHERE n = $n",
-        {"s": META_SCHEMA, "n": name}).fetchall()[0][0] > 0
+        f"SELECT count(*) FROM (SELECT schema_id, table_name AS n, begin_snapshot, end_snapshot "
+        f"FROM {meta}.ducklake_table UNION ALL SELECT schema_id, view_name, begin_snapshot, "
+        f"end_snapshot FROM {meta}.ducklake_view) t JOIN {meta}.ducklake_schema s USING (schema_id) "
+        f"WHERE s.schema_name = $s AND t.n = $n AND {live.format('t')} AND {live.format('s')}",
+        {"s": META_SCHEMA, "n": name, "sid": sid}).fetchall()[0][0] > 0
 
 
-def _samples(con: duckdb.DuckDBPyConnection, snap: Path, jobs: Sequence[CompletedJob]) -> None:
+def _meta_at(name: str, sid: int) -> str:
+    """``lake.cmgd_meta.<name>`` at snapshot ``sid``, as a subquery. On a view, DuckDB
+    uses the view's definition at ``sid`` and reads every table under it at ``sid`` too
+    (test_metadata_views_read_their_tables_at_the_snapshot)."""
+    return f"(SELECT * FROM lake.{META_SCHEMA}.{name} AT (VERSION => {sid}))"
+
+
+def _meta_select(select: str, sid: int, samples: str) -> str:
+    """A ``META_TABLES`` SELECT with every metadata relation read at snapshot ``sid``."""
+    return re.sub(r"\{meta\}\.(\w+)", lambda m: _meta_at(m.group(1), sid), select).format(samples=samples)
+
+
+def _source_releases(con: duckdb.DuckDBPyConnection, sid: int) -> list[dict]:
+    """The metadata source releases pinned at snapshot ``sid``, for provenance.json."""
+    if not _has_meta(con, "source_releases", sid):
+        return []
+    rel = con.sql("SELECT * REPLACE (loaded_at::VARCHAR AS loaded_at) "
+                  f"FROM {_meta_at('source_releases', sid)} WHERE pinned ORDER BY ALL")
+    return [dict(zip(rel.columns, r)) for r in rel.fetchall()]
+
+
+def jobs_read(registration: Registration | None, jobs: Sequence[CompletedJob],
+              read_at: datetime | None) -> dict:
+    """provenance.json's record of the v2 jobs read: an HTTP read of the control plane
+    at its own time, not part of the lake snapshot."""
+    return {"registration_id": registration.pk if registration else None, "n_jobs": len(jobs),
+            "read_at": read_at.isoformat(timespec="seconds") if read_at else None}
+
+
+def _samples(con: duckdb.DuckDBPyConnection, sid: int, snap: Path,
+             jobs: Sequence[CompletedJob]) -> None:
     """``samples.parquet`` from the qc snapshot (one row per ingested sample), the
-    v2 jobs (runs, completion time) and, when the metadata store has it, the
-    BioSample/BioProject cross-reference."""
+    v2 jobs (runs, completion time) and, when the metadata store has it at the same
+    snapshot, the BioSample/BioProject cross-reference."""
     con.execute("CREATE OR REPLACE TEMP TABLE publish_jobs "
                 "(sample_key VARCHAR, run_accessions VARCHAR, completed_at VARCHAR)")
     if jobs:
@@ -458,8 +493,8 @@ def _samples(con: duckdb.DuckDBPyConnection, snap: Path, jobs: Sequence[Complete
                         [[j.sample_key, j.run_accessions, j.completed_at] for j in jobs])
     xref = (f"SELECT readset_id, string_agg(DISTINCT biosample, ';' ORDER BY biosample) AS biosample, "
             f"string_agg(DISTINCT bioproject, ';' ORDER BY bioproject) AS bioproject "
-            f"FROM lake.{META_SCHEMA}.sample_xref GROUP BY readset_id"
-            if _has_meta(con, "sample_xref") else
+            f"FROM {_meta_at('sample_xref', sid)} GROUP BY readset_id"
+            if _has_meta(con, "sample_xref", sid) else
             "SELECT NULL::VARCHAR AS readset_id, NULL::VARCHAR AS biosample, "
             "NULL::VARCHAR AS bioproject WHERE false")
     con.sql(
@@ -471,15 +506,16 @@ def _samples(con: duckdb.DuckDBPyConnection, snap: Path, jobs: Sequence[Complete
         "ORDER BY q.study_name, q.sample_key").write_parquet(str(snap / f"{SAMPLES_TABLE}.parquet"))
 
 
-def _metadata(con: duckdb.DuckDBPyConnection, snap: Path) -> dict[str, dict[str, str]]:
-    """Write each metadata table the lake has into ``snap``, filtered to the
-    release's samples; returns name -> columns. Empty without ``lake.cmgd_meta``."""
+def _metadata(con: duckdb.DuckDBPyConnection, sid: int, snap: Path) -> dict[str, dict[str, str]]:
+    """Write each metadata table the lake has at snapshot ``sid`` into ``snap``,
+    filtered to the release's samples; returns name -> columns. Empty without
+    ``lake.cmgd_meta``."""
     out: dict[str, dict[str, str]] = {}
     samples = f"read_parquet('{snap / f'{SAMPLES_TABLE}.parquet'}')"
     for table, (view, select) in META_TABLES.items():
-        if not _has_meta(con, view):
+        if not _has_meta(con, view, sid):
             continue
-        rel = con.sql(select.format(meta=f"lake.{META_SCHEMA}", samples=samples))
+        rel = con.sql(_meta_select(select, sid, samples))
         rel.write_parquet(str(snap / f"{table}.parquet"))
         out[table] = dict(zip(rel.columns, (str(t) for t in rel.types)))
     return out
@@ -566,16 +602,18 @@ def publish(con: duckdb.DuckDBPyConnection, workflow_id: str, version: str,
             registration: Registration | None = None,
             raw_base_url: str | None = RAW_PUBLIC_BASE_URL,
             public_base_url: str = PUBLIC_BASE_URL,
-            today: date | None = None, snapshot: int | None = None) -> dict:
+            today: date | None = None, snapshot: int | None = None,
+            jobs_read_at: datetime | None = None) -> dict:
     """Build one release of a registration's dataset into the local store ``root``;
     returns its manifest.
 
     ``con`` has the shared lake attached as ``lake`` (``cdsci.lake.lake_connect``).
     ``jobs`` are the registration's completed v2 jobs (run accessions and
     completion times for the ``samples`` table); ``registration`` its v2 record
-    (revision, params) for the provenance block. ``snapshot`` pins the lake snapshot
-    the result tables are read at (default: the newest); the metadata tables and
-    ``jobs`` are always current."""
+    (revision, params) for the provenance block. ``snapshot`` is the lake
+    snapshot every lake input is read at, results and metadata (default: the newest
+    when the build starts). ``jobs`` are not part of it: provenance.json records them
+    on their own, with ``jobs_read_at``, when they were read."""
     root = Path(root)
     root.mkdir(parents=True, exist_ok=True)
     sid = snapshot or con.sql("SELECT max(snapshot_id) FROM lake.snapshots()").fetchone()[0]  # type: ignore[index]
@@ -591,8 +629,8 @@ def publish(con: duckdb.DuckDBPyConnection, workflow_id: str, version: str,
         for t in published_tables(workflow_id, version):
             if t != SAMPLES_TABLE:
                 _snapshot(con, t, sid, workflow_id, version, snap / f"{t}.parquet")
-        _samples(con, snap, jobs)
-        meta = _metadata(con, snap)
+        _samples(con, sid, snap, jobs)
+        meta = _metadata(con, sid, snap)
         contract = dataset_contract(workflow_id, version, meta)
         sources = [(f"lake.{LAKE_SCHEMA}.{t}", f"snapshot:{sid}")
                    for t in contract.tables if t in lake.SCHEMAS]
@@ -613,11 +651,7 @@ def publish(con: duckdb.DuckDBPyConnection, workflow_id: str, version: str,
             artifacts.append(export.entry(extras, extras / "genefamilies" / "index.json"))
             sources.append((f"lake.{LAKE_SCHEMA}.{GENEFAMILY_FILES_TABLE}", f"snapshot:{sid}"))
         export.write_studies(snap, extras / "studies", contract.id, artifacts)
-        source_releases = []
-        if meta and _has_meta(con, "source_releases"):
-            rel = con.sql(f"SELECT * REPLACE (loaded_at::VARCHAR AS loaded_at) "
-                          f"FROM lake.{META_SCHEMA}.source_releases WHERE pinned ORDER BY ALL")
-            source_releases = [dict(zip(rel.columns, r)) for r in rel.fetchall()]
+        source_releases = _source_releases(con, sid)
 
         # The bundle (ADR-0027): Parquet, cmgd.duckdb, views.sql, restore.sql, manifest.json.
         rcon = duckdb.connect()
@@ -644,8 +678,9 @@ def publish(con: duckdb.DuckDBPyConnection, workflow_id: str, version: str,
         _write_json(bundle / "croissant.json", croissant_doc(manifest, contract, release_url))
         _write_json(bundle / "provenance.json", {
             "source_asset_versions": [{"ref": r, "version": v} for r, v in sources],
-            "cmgd": provenance_block(bundle, workflow_id, version, registration, contract,
-                                     source_releases)})
+            "cmgd": {"lake_snapshot": sid, "v2_jobs": jobs_read(registration, jobs, jobs_read_at),
+                     **provenance_block(bundle, workflow_id, version, registration, contract,
+                                        source_releases)}})
         (bundle / "README.md").write_text(render_dataset_markdown(contract) + readme_query(release_url))
         site.write_study_pages(bundle, public_base_url)
         dataset_dir.mkdir(parents=True, exist_ok=True)
