@@ -2,6 +2,7 @@ import { useEffect, useMemo, useState } from 'react'
 import { T } from '../tokens'
 import { fmtNum, fmtDate } from '../lib/format'
 import { usePoll, fmtUpdated } from '../lib/usePoll'
+import { exitLabel } from '../lib/legibility'
 import { api, API_BASE, unless501, NOT_AVAILABLE, type NotAvailableValue } from '../lib/api'
 import PageWrap from '../components/PageWrap'
 import Panel from '../components/Panel'
@@ -259,7 +260,7 @@ function FailuresTable({ rows, loading }: { rows: CohortFailureRow[]; loading: b
             ) : '—'}
           </div>
           <div style={{ fontSize: 11, color: T.text, textAlign: 'right', fontFamily: 'DM Mono, monospace' }}>{r.attempt}</div>
-          <div style={{ fontSize: 11, color: T.text, textAlign: 'right', fontFamily: 'DM Mono, monospace' }}>{r.exit_code ?? '—'}</div>
+          <div style={{ fontSize: 11, color: T.text, textAlign: 'right', fontFamily: 'DM Mono, monospace', overflowWrap: 'anywhere' }}>{exitLabel(r.exit_code)}</div>
           <div style={{ fontSize: 11, color: T.muted, textAlign: 'right' }}>{fmtDate(r.utc_time)}</div>
         </div>
       ))}
