@@ -87,10 +87,10 @@ function FailedTasksTable({ runName, tasks }: { runName: string; tasks: FailedTa
   )
 }
 
+/** Key by `runName`: a late response for another run must not land in this drawer. */
 function RunDrawer({ runName, onClose }: { runName: string; onClose: () => void }) {
   const [detail, setDetail] = useState<RunDetail | null>(null)
   useEffect(() => {
-    setDetail(null)
     api.runs.get(runName).then(setDetail).catch(console.error)
   }, [runName])
 
@@ -259,7 +259,7 @@ export default function RunsPage({ pollInterval = 30_000 }: { pollInterval?: num
           status={attention ? 'bad' : 'ok'} statusLabel={attention ? 'Needs attention' : 'None'} />
       </div>
 
-      {selected && <div style={{ marginBottom: 16 }}><RunDrawer runName={selected} onClose={() => setSelected(null)} /></div>}
+      {selected && <div style={{ marginBottom: 16 }}><RunDrawer key={selected} runName={selected} onClose={() => setSelected(null)} /></div>}
 
       <RunsTable runs={runs} onSelect={setSelected} />
     </PageWrap>

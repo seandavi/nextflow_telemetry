@@ -7,12 +7,17 @@ import { createServer } from 'vite'
 const RUN = 'run-1'
 const task = { process: 'KNEADDATA', sample_id: 's1', exit_code: '137', task_hash: 'ab/cdef12', attempt: 1, error_action: 'FINISH' }
 const run = { run_name: RUN, workflow_id: 'wf', workflow_version: '1', status: 'failed', classification: 'failed' }
+const otherRun = { ...run, run_name: 'run-2' }
 const failure = { process: 'KNEADDATA', total_completed: 10, success: 7, failed: 3, failure_pct: 30, modal_failure_exit_code: '137', modal_error_action: 'FINISH' }
 const RESPONSES = {
-  '/runs': { total: 1, limit: 100, offset: 0, runs: [run] },
+  '/runs': { total: 2, limit: 100, offset: 0, runs: [run, otherRun] },
   [`/runs/${RUN}`]: {
     ...run, task_status_counts: { FAILED: 2 }, job_status_counts: {},
     failed_tasks: [task, { ...task, process: 'METAPHLAN', task_hash: null }],
+  },
+  '/runs/run-2': {
+    ...otherRun, task_status_counts: { FAILED: 1 }, job_status_counts: {},
+    failed_tasks: [{ ...task, process: 'HUMANN', task_hash: 'cd/123456' }],
   },
   [`/task-logs/${RUN}/ab/cdef12`]: {
     run_name: RUN, task_hash: 'ab/cdef12',
@@ -29,10 +34,12 @@ for (const k of ['window', 'document', 'history', 'sessionStorage', 'localStorag
 }
 globalThis.IS_REACT_ACT_ENVIRONMENT = true
 let requests = []
+const held = {} // path → promise its response waits for
 globalThis.fetch = async (url) => {
   const { pathname, searchParams } = new URL(url, 'http://localhost')
   const path = pathname.replace(/^\/api(?=\/)/, '').replace(/\/$/, '')
   requests.push({ path, params: Object.fromEntries(searchParams) })
+  await held[path]
   return path in RESPONSES ? Response.json(RESPONSES[path]) : Response.json({}, { status: 501 })
 }
 
@@ -73,6 +80,18 @@ try {
     assert.doesNotMatch(text(), /OutOfMemoryError/)
     await click('Show logs for METAPHLAN, sample s1, attempt 1')
     assert.match(text(), /No task hash available/)
+  })
+
+  // --- run drawer: a slow response for the previous run is not shown under the new one ---
+  await withPage('/src/pages/RunsPage.tsx', async () => {
+    let release
+    held[`/runs/${RUN}`] = new Promise(r => { release = r })
+    await click(`Show run detail for wf 1 · run-1 (${RUN})`)
+    await click('Show run detail for wf 1 · run-2 (run-2)')
+    release()
+    await settle()
+    assert.doesNotMatch(text(), /KNEADDATA/, "run-1's failed tasks are not shown under run-2")
+    button('Show logs for HUMANN, sample s1, attempt 1')
   })
 
   // --- metrics: failures row → Tasks tab filtered to that process's failures ---
