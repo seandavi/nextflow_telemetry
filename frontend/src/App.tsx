@@ -48,7 +48,7 @@ function UserChip() {
         borderRadius: 6, cursor: 'pointer', textAlign: 'left',
         fontFamily: 'DM Sans, sans-serif',
       }}>
-        <LogIn size={14} />
+        <LogIn size={14} aria-hidden="true" />
         Sign in with Google
       </button>
     )
@@ -75,11 +75,11 @@ function UserChip() {
           {user.role ?? 'no role'}
         </div>
       </div>
-      <button onClick={() => { void signOut() }} title="Sign out" style={{
+      <button type="button" onClick={() => { void signOut() }} title="Sign out" aria-label="Sign out" style={{
         background: 'transparent', border: 'none', color: T.muted,
         cursor: 'pointer', padding: 4, display: 'flex', alignItems: 'center',
       }}>
-        <LogOut size={13} />
+        <LogOut size={13} aria-hidden="true" />
       </button>
     </div>
   )
@@ -90,7 +90,7 @@ function HealthDot() {
   const ok = h.status === 'Healthy' && h.database === 'Connected'
   return (
     <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
-      <span style={{
+      <span aria-hidden="true" style={{
         width: 7, height: 7, borderRadius: '50%',
         background: ok ? T.green : T.red,
         boxShadow: ok ? `0 0 6px ${T.green}` : `0 0 6px ${T.red}`,
@@ -116,14 +116,15 @@ function Sidebar({ active, onNav, pollInterval, onPollInterval }: {
   return (
     <aside style={{
       width: 220, flexShrink: 0,
-      background: '#0a0f1c',
+      background: T.sidebar,
       borderRight: '1px solid rgba(255,255,255,0.06)',
       display: 'flex', flexDirection: 'column',
       height: '100vh', position: 'sticky', top: 0,
     }}>
       <div style={{ padding: '22px 20px 18px', borderBottom: '1px solid rgba(255,255,255,0.06)' }}>
         <div style={{ display: 'flex', alignItems: 'center', gap: 10 }}>
-          <div style={{
+          {/* Decorative mark: the "Nextflow Telemetry" text beside it is the accessible name. */}
+          <div aria-hidden="true" style={{
             width: 28, height: 28, borderRadius: 6,
             background: 'oklch(0.65 0.16 160)',
             display: 'flex', alignItems: 'center', justifyContent: 'center',
@@ -136,12 +137,19 @@ function Sidebar({ active, onNav, pollInterval, onPollInterval }: {
         </div>
       </div>
 
-      <nav style={{ flex: 1, padding: '12px 10px', overflowY: 'auto' }}>
+      <nav aria-label="Main" style={{ flex: 1, padding: '12px 10px', overflowY: 'auto' }}>
         {NAV.map(item => {
           const isActive = active === item.id
           return (
-            <button key={item.id} onClick={() => onNav(item.id)} style={{
-              width: '100%', display: 'flex', alignItems: 'center', gap: 12,
+            <a key={item.id} href={pathFor(item.id)} aria-current={isActive ? 'page' : undefined}
+              onClick={e => {
+                // Let modified clicks (new tab/window) fall through to the real link.
+                if (e.button !== 0 || e.metaKey || e.ctrlKey || e.shiftKey || e.altKey) return
+                e.preventDefault()
+                onNav(item.id)
+              }}
+              style={{
+              width: '100%', display: 'flex', alignItems: 'center', gap: 12, textDecoration: 'none',
               padding: '9px 10px', borderRadius: 6, marginBottom: 2,
               background: isActive ? 'oklch(0.65 0.16 160 / 0.12)' : 'transparent',
               border: `1px solid ${isActive ? 'oklch(0.65 0.16 160 / 0.25)' : 'transparent'}`,
@@ -150,18 +158,18 @@ function Sidebar({ active, onNav, pollInterval, onPollInterval }: {
               onMouseEnter={e => { if (!isActive) e.currentTarget.style.background = 'rgba(255,255,255,0.04)' }}
               onMouseLeave={e => { if (!isActive) e.currentTarget.style.background = 'transparent' }}
             >
-              <item.icon size={16} style={{
+              <item.icon size={16} aria-hidden="true" style={{
                 color: isActive ? T.accent : T.muted, flexShrink: 0,
               }} />
               <div>
                 <div style={{ fontSize: 13, fontWeight: isActive ? 600 : 500, color: isActive ? T.text : T.muted }}>
                   {item.label}
                 </div>
-                <div style={{ fontSize: 10, color: isActive ? T.accent : 'rgba(107,122,150,0.7)', marginTop: 1 }}>
+                <div style={{ fontSize: 10, color: isActive ? T.accent : T.muted, marginTop: 1 }}>
                   {item.sub}
                 </div>
               </div>
-            </button>
+            </a>
           )
         })}
       </nav>
@@ -173,8 +181,9 @@ function Sidebar({ active, onNav, pollInterval, onPollInterval }: {
         <UserChip />
         <HealthDot />
         <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between' }}>
-          <span style={{ fontSize: 10, color: 'rgba(107,122,150,0.7)' }}>Auto-refresh</span>
+          <label htmlFor="auto-refresh" style={{ fontSize: 10, color: T.muted }}>Auto-refresh</label>
           <select
+            id="auto-refresh"
             value={pollInterval}
             onChange={e => onPollInterval(Number(e.target.value))}
             style={{
@@ -187,11 +196,13 @@ function Sidebar({ active, onNav, pollInterval, onPollInterval }: {
             ))}
           </select>
         </div>
-        <div style={{ fontSize: 10, color: 'rgba(107,122,150,0.5)', fontFamily: 'DM Mono, monospace' }}>v0.1.0</div>
+        <div style={{ fontSize: 10, color: T.muted, fontFamily: 'DM Mono, monospace' }}>v0.1.0</div>
       </div>
     </aside>
   )
 }
+
+const pathFor = (id: NavId): string => (id === 'overview' ? '/' : `/${id}`)
 
 // ponytail: path <-> page sync so pages are linkable (e.g. /studies); swap for a router when pages need params.
 const pageFromPath = (): NavId =>
@@ -201,7 +212,7 @@ export default function App() {
   const [page, setPageState] = useState<NavId>(pageFromPath)
   const setPage = (id: NavId) => {
     setPageState(id)
-    window.history.pushState(null, '', id === 'overview' ? '/' : `/${id}`)
+    window.history.pushState(null, '', pathFor(id))
   }
   useEffect(() => {
     const onPop = () => setPageState(pageFromPath())

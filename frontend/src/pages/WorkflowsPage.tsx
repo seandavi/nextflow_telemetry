@@ -8,6 +8,7 @@ import Btn from '../components/Btn'
 import Badge from '../components/Badge'
 import Input from '../components/Input'
 import PageWrap from '../components/PageWrap'
+import RefreshButton from '../components/RefreshButton'
 import type { WorkflowResponse, WorkflowRegisterRequest, WorkflowJobSummary } from '../types'
 
 type WfStatus = 'active' | 'paused' | 'retired'
@@ -40,14 +41,14 @@ function WorkflowFormModal({
       position: 'fixed', inset: 0, background: 'rgba(0,0,0,0.72)',
       display: 'flex', alignItems: 'center', justifyContent: 'center', zIndex: 1000,
     }} onClick={onClose}>
-      <div style={{
+      <div role="dialog" aria-modal="true" aria-labelledby="workflow-form-title" style={{
         background: T.surface, border: `1px solid ${T.borderHi}`,
         borderRadius: 10, padding: 28, width: 520, maxHeight: '90vh',
         overflowY: 'auto', display: 'flex', flexDirection: 'column', gap: 16,
       }} onClick={e => e.stopPropagation()}>
-        <div style={{ fontSize: 16, fontWeight: 700, color: T.text }}>
+        <h2 id="workflow-form-title" style={{ fontSize: 16, fontWeight: 700, color: T.text }}>
           {wf ? 'Edit Workflow' : 'Register Workflow'}
-        </div>
+        </h2>
         <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 12 }}>
           <Input label="Workflow ID" value={form.workflow_id}
             onChange={v => set('workflow_id', v)} placeholder="curatedMetagenomics" mono />
@@ -152,10 +153,12 @@ function WorkflowCard({
   return (
     <div style={{
       background: T.surface, border: `1px solid ${T.border}`,
-      borderRadius: 8, overflow: 'hidden', opacity: wf.status === 'retired' ? 0.72 : 1,
+      borderRadius: 8, overflow: 'hidden', opacity: wf.status === 'retired' ? 0.85 : 1, // 0.85 keeps muted text ≥ 4.5:1
     }}>
-      <div style={{ display: 'flex', alignItems: 'center', gap: 16, padding: '16px 20px', cursor: 'pointer' }}
-        onClick={() => setExpanded(e => !e)}>
+      <button type="button" aria-expanded={expanded} onClick={() => setExpanded(e => !e)} style={{
+        display: 'flex', alignItems: 'center', gap: 16, padding: '16px 20px', cursor: 'pointer',
+        width: '100%', background: 'transparent', border: 'none', font: 'inherit', color: 'inherit', textAlign: 'left',
+      }}>
         <div style={{
           width: 3, alignSelf: 'stretch', borderRadius: 2, flexShrink: 0,
           background: stripeColor[wf.status],
@@ -175,8 +178,8 @@ function WorkflowCard({
           )}
         </div>
         {summary && <JobSummaryBar summary={summary} />}
-        <span style={{ color: T.muted, fontSize: 14, transform: expanded ? 'rotate(180deg)' : 'none', transition: 'transform 0.2s' }}>▾</span>
-      </div>
+        <span aria-hidden="true" style={{ color: T.muted, fontSize: 14, transform: expanded ? 'rotate(180deg)' : 'none', transition: 'transform 0.2s' }}>▾</span>
+      </button>
 
       {expanded && (
         <div style={{
@@ -265,21 +268,21 @@ export default function WorkflowsPage({ pollInterval = 30_000 }: { pollInterval?
     <PageWrap>
       <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'flex-start' }}>
         <div>
-          <div style={{ fontSize: 20, fontWeight: 700, color: T.text }}>Workflows</div>
+          <h1 style={{ fontSize: 20, fontWeight: 700, color: T.text }}>Workflows</h1>
           <div style={{ fontSize: 13, color: T.muted, marginTop: 4 }}>
             {workflows.length} registered · {counts.active} active · {counts.paused} paused · {counts.retired} retired
           </div>
         </div>
         <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
           {lastUpdated && <span style={{ fontSize: 11, color: T.muted }}>{fmtUpdated(lastUpdated)}</span>}
-          <button onClick={refresh} style={{ background: T.elevated, border: `1px solid ${T.border}`, color: T.muted, fontSize: 11, cursor: 'pointer', borderRadius: 4, padding: '3px 8px' }}>↻</button>
+          <RefreshButton onClick={refresh} />
           {isAdmin && <Btn onClick={() => { setEditWf(null); setShowForm(true) }}>+ Register Workflow</Btn>}
         </div>
       </div>
 
       <div style={{ display: 'flex', gap: 8 }}>
         {(['', 'active', 'paused', 'retired'] as const).map(s => (
-          <button key={s} onClick={() => setStatusFilter(s)} style={{
+          <button key={s} type="button" aria-pressed={statusFilter === s} onClick={() => setStatusFilter(s)} style={{
             background: statusFilter === s ? T.accentDim : T.elevated,
             border: `1px solid ${statusFilter === s ? T.accent : T.border}`,
             color: statusFilter === s ? T.accent : T.muted,

@@ -46,9 +46,9 @@ function AgentCard({ agent }: { agent: DaemonAgentResponse }) {
       <div style={{ display: 'flex', alignItems: 'flex-start', justifyContent: 'space-between', gap: 12 }}>
         <div>
           <div style={{ display: 'flex', alignItems: 'center', gap: 8, marginBottom: 4 }}>
-            <span style={{ fontSize: 15, fontWeight: 700, color: T.text, fontFamily: 'DM Mono, monospace' }}>
+            <h3 style={{ fontSize: 15, fontWeight: 700, color: T.text, fontFamily: 'DM Mono, monospace' }}>
               {agent.hostname}
-            </span>
+            </h3>
             <StatusBadge agent={agent} />
           </div>
           <div style={{ fontSize: 11, color: T.muted, fontFamily: 'DM Mono, monospace' }}>
@@ -99,7 +99,7 @@ function AgentCard({ agent }: { agent: DaemonAgentResponse }) {
         </div>
       )}
 
-      <div style={{ fontSize: 10, color: 'rgba(107,122,150,0.5)', marginTop: -4 }}>
+      <div style={{ fontSize: 10, color: T.muted, marginTop: -4 }}>
         started {fmtAgo(agent.started_at)}
       </div>
     </div>
@@ -123,6 +123,7 @@ export default function InfraPage({ pollInterval }: { pollInterval: number }) {
   return (
     <PageWrap>
       <SectionHeader
+        level={1}
         title="Infrastructure"
         sub={`${active.length} active daemon${active.length !== 1 ? 's' : ''} · ${stale.length} stale · ${fmtUpdated(lastUpdated)}`}
       />
@@ -137,7 +138,7 @@ export default function InfraPage({ pollInterval }: { pollInterval: number }) {
         <div style={{ padding: '40px 0', textAlign: 'center', color: T.muted, fontSize: 13 }}>
           No daemon agents have reported in yet.
           <br />
-          <span style={{ fontSize: 11, opacity: 0.6 }}>
+          <span style={{ fontSize: 11 }}>
             Run <code style={{ fontFamily: 'DM Mono, monospace' }}>nf-client daemon --continuous --config …</code> to register one.
           </span>
         </div>
@@ -145,9 +146,9 @@ export default function InfraPage({ pollInterval }: { pollInterval: number }) {
 
       {active.length > 0 && (
         <div style={{ marginBottom: 24 }}>
-          <div style={{ fontSize: 11, color: T.muted, textTransform: 'uppercase', letterSpacing: '0.07em', marginBottom: 10 }}>
+          <h2 style={{ fontSize: 11, color: T.muted, textTransform: 'uppercase', letterSpacing: '0.07em', marginBottom: 10 }}>
             Active
-          </div>
+          </h2>
           <div style={{ display: 'flex', flexDirection: 'column', gap: 12 }}>
             {active.map(a => <AgentCard key={a.agent_id} agent={a} />)}
           </div>
@@ -156,9 +157,9 @@ export default function InfraPage({ pollInterval }: { pollInterval: number }) {
 
       {stale.length > 0 && (
         <div>
-          <div style={{ fontSize: 11, color: T.muted, textTransform: 'uppercase', letterSpacing: '0.07em', marginBottom: 10 }}>
+          <h2 style={{ fontSize: 11, color: T.muted, textTransform: 'uppercase', letterSpacing: '0.07em', marginBottom: 10 }}>
             Stale
-          </div>
+          </h2>
           <div style={{ display: 'flex', flexDirection: 'column', gap: 12 }}>
             {stale.map(a => <AgentCard key={a.agent_id} agent={a} />)}
           </div>

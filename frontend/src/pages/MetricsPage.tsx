@@ -10,9 +10,12 @@ import DataTable from '../components/DataTable'
 import MiniBar from '../components/MiniBar'
 import Panel from '../components/Panel'
 import PageWrap from '../components/PageWrap'
+import RefreshButton from '../components/RefreshButton'
 import Btn from '../components/Btn'
 import Select from '../components/Select'
 import NotAvailable from '../components/NotAvailable'
+import StatusCue from '../components/StatusCue'
+import { levelAbove, type Level } from '../lib/a11y'
 import type {
   ProcessSummaryResponse,
   ProcessFailuresResponse,
@@ -90,6 +93,11 @@ function FilterBar({
   )
 }
 
+// Low memory efficiency means requests are over-provisioned.
+function memEffLevel(pct: number): Level {
+  return pct < 20 ? 'warn' : 'ok'
+}
+
 const ERROR_ACTION_COLOR: Record<string, string> = {
   RETRY:  '#2563eb',
   FINISH: '#dc2626',
@@ -97,7 +105,7 @@ const ERROR_ACTION_COLOR: Record<string, string> = {
 }
 
 function ErrorActionBadge({ action }: { action: string | null }) {
-  if (!action) return <span style={{ color: T.border }}>—</span>
+  if (!action) return <span style={{ color: T.muted }}>—</span>
   const color = ERROR_ACTION_COLOR[action] ?? T.muted
   return (
     <span style={{
@@ -126,12 +134,12 @@ function FailuresTab({ data }: { data: ProcessFailuresResponse }) {
               { key: 'failure_pct',     label: 'Failure Rate',
                 render: v => {
                   const pct = v as number
-                  return <MiniBar pct={pct} color={pct > 6 ? T.red : pct > 3 ? T.amber : T.green} />
+                  return <MiniBar pct={pct} level={levelAbove(pct, 3, 6)} />
                 }},
               { key: 'modal_failure_exit_code', label: 'Modal Exit', align: 'right', mono: true,
                 render: v => v != null
                   ? <span style={{ color: T.muted, fontSize: 12 }}>exit {v as string}</span>
-                  : <span style={{ color: T.border }}>—</span> },
+                  : <span style={{ color: T.muted }}>—</span> },
               { key: 'modal_error_action', label: 'NF Action',
                 render: v => <ErrorActionBadge action={v as string | null} /> },
             ]}
@@ -214,6 +222,8 @@ function ResourcesTab({ data, summary }: { data: ProcessResourcesByAttemptRespon
             label="Memory Efficiency"
             value={`${memEff.toFixed(1)}%`}
             sub="avg peak_rss / requested — low = over-provisioned"
+            status={memEffLevel(memEff)}
+            statusLabel={memEff < 20 ? 'Over-provisioned' : memEff < 50 ? 'Moderate' : 'Efficient'}
             accent={memEff < 20 ? T.amber : memEff < 50 ? T.accent : T.green}
           />
         </div>
@@ -244,19 +254,21 @@ function ResourcesTab({ data, summary }: { data: ProcessResourcesByAttemptRespon
                   render: v => {
                     const n = v as number | null
                     return n != null
-                      ? <MiniBar pct={n} color={n > 90 ? T.red : n > 70 ? T.amber : T.accent} height={5} />
+                      ? <MiniBar pct={n} level={levelAbove(n, 70, 90)} color={n > 70 ? undefined : T.accent} height={5} />
                       : <span style={{color:T.muted}}>—</span>
                   }},
                 { key: 'p95_pct_cpu',            label: 'CPU p95',       align: 'right', mono: true,
                   render: v => {
                     const n = v as number | null
-                    return n != null ? <span style={{ color: n > 100 ? T.red : T.muted }}>{n.toFixed(0)}%</span> : '—'
+                    return n != null
+                      ? <span style={{ color: n > 100 ? T.red : T.muted, display: 'inline-flex', gap: 4, alignItems: 'center' }}>{n > 100 && <StatusCue level="bad" label="Over requested CPU" compact />}{n.toFixed(0)}%</span>
+                      : '—'
                   }},
                 { key: 'avg_memory_efficiency_pct', label: 'Mem eff',
                   render: v => {
                     const n = v as number | null
                     return n != null
-                      ? <MiniBar pct={n} color={n > 90 ? T.red : n > 70 ? T.amber : T.blue} height={5} />
+                      ? <MiniBar pct={n} level={levelAbove(n, 70, 90)} color={n > 70 ? undefined : T.blue} height={5} />
                       : <span style={{color:T.muted}}>—</span>
                   }},
                 { key: 'avg_peak_rss_gb',        label: 'RSS avg (GB)', align: 'right', mono: true,
@@ -315,19 +327,19 @@ function SignaturesTab({ data }: { data: ProcessFailureSignaturesResponse }) {
         <table style={{ borderCollapse: 'collapse', fontSize: 11, fontFamily: 'DM Mono, monospace' }}>
           <thead>
             <tr>
-              <th style={{ padding: '6px 12px', textAlign: 'left', color: T.muted, fontWeight: 600,
+              <th scope="col" style={{ padding: '6px 12px', textAlign: 'left', color: T.muted, fontWeight: 600,
                 borderBottom: `1px solid ${T.border}`, whiteSpace: 'nowrap' }}>Process</th>
               {cols.map(col => {
                 const [ec, action] = col.split('|')
                 return (
-                  <th key={col} style={{ padding: '6px 10px', textAlign: 'center', color: T.muted,
+                  <th key={col} scope="col" style={{ padding: '6px 10px', textAlign: 'center', color: T.muted,
                     fontWeight: 600, borderBottom: `1px solid ${T.border}`, whiteSpace: 'nowrap' }}>
                     <div>exit {ec}</div>
                     {action && <ErrorActionBadge action={action} />}
                   </th>
                 )
               })}
-              <th style={{ padding: '6px 10px', textAlign: 'right', color: T.muted, fontWeight: 600,
+              <th scope="col" style={{ padding: '6px 10px', textAlign: 'right', color: T.muted, fontWeight: 600,
                 borderBottom: `1px solid ${T.border}` }}>Total</th>
             </tr>
           </thead>
@@ -338,7 +350,7 @@ function SignaturesTab({ data }: { data: ProcessFailureSignaturesResponse }) {
                 <tr key={p} style={{ borderBottom: `1px solid ${T.border}` }}
                   onMouseEnter={e => (e.currentTarget.style.background = T.elevated)}
                   onMouseLeave={e => (e.currentTarget.style.background = 'transparent')}>
-                  <td style={{ padding: '8px 12px', color: T.text, whiteSpace: 'nowrap' }}>{p}</td>
+                  <th scope="row" style={{ padding: '8px 12px', color: T.text, whiteSpace: 'nowrap', textAlign: 'left', fontWeight: 400 }}>{p}</th>
                   {cols.map(col => {
                     const v = byProcess[p]![col]
                     return (
@@ -349,7 +361,7 @@ function SignaturesTab({ data }: { data: ProcessFailureSignaturesResponse }) {
                             background: cellColor(v), borderRadius: 3, color: T.text, fontSize: 11,
                           }}>{fmtNum(v)}</span>
                         ) : (
-                          <span style={{ color: T.border }}>—</span>
+                          <span style={{ color: T.muted }}>—</span>
                         )}
                       </td>
                     )
@@ -382,10 +394,10 @@ function TimelineTab({ data, bucket, onBucket }: {
         <SectionHeader title="Failure Trend Over Time" sub="Success/failure counts per time bucket" />
         <div style={{ display: 'flex', gap: 4 }}>
           {(['hour', 'day', 'week'] as const).map(b => (
-            <button key={b} onClick={() => onBucket(b)} style={{
+            <button key={b} type="button" aria-pressed={bucket === b} onClick={() => onBucket(b)} style={{
               background: bucket === b ? T.accent : T.elevated,
               border: `1px solid ${bucket === b ? T.accent : T.border}`,
-              color: bucket === b ? '#fff' : T.muted,
+              color: bucket === b ? '#000' : T.muted,
               borderRadius: 4, padding: '3px 10px', fontSize: 11, cursor: 'pointer',
             }}>{b}</button>
           ))}
@@ -409,13 +421,14 @@ function TimelineTab({ data, bucket, onBucket }: {
                   void total  // used for proportional bar width via CSS flex
                   return (
                     <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
-                      <div style={{ width: 120, height: 6, background: T.border, borderRadius: 3, overflow: 'hidden' }}>
+                      <div aria-hidden="true" style={{ width: 120, height: 6, background: T.border, borderRadius: 3, overflow: 'hidden' }}>
                         <div style={{ display: 'flex', height: '100%' }}>
                           <div style={{ width: `${100 - pct}%`, background: T.green }} />
                           <div style={{ width: `${pct}%`, background: pct > 20 ? T.red : T.amber }} />
                         </div>
                       </div>
                       <span style={{ fontSize: 11, color: T.muted, minWidth: 36 }}>{fmtPct(pct)}</span>
+                      {pct > 20 && <StatusCue level="bad" compact />}
                     </div>
                   )
                 }},
@@ -471,7 +484,7 @@ function TaskLogViewer({ runName, taskHash }: { runName: string; taskHash: strin
       <div style={{ display: 'flex', gap: 4 }}>
         {(['command_err', 'command_out', 'command_sh'] as const).map(lt => (
           logTypes.includes(lt) && (
-            <button key={lt} onClick={() => setActiveLog(lt)} style={{
+            <button key={lt} type="button" aria-pressed={activeLog === lt} onClick={() => setActiveLog(lt)} style={{
               background: activeLog === lt ? T.accentDim : T.elevated,
               border: `1px solid ${activeLog === lt ? T.accent : T.border}`,
               color: activeLog === lt ? T.accent : T.muted,
@@ -550,6 +563,7 @@ function TasksTab({ filters }: { filters: MetricsFilters }) {
           value={processFilter}
           onChange={e => setProcessFilter(e.target.value)}
           placeholder="Filter by process name…"
+          aria-label="Filter by process name"
           style={{
             background: T.elevated, border: `1px solid ${T.border}`, color: T.text,
             borderRadius: 6, padding: '5px 10px', fontSize: 12,
@@ -557,7 +571,7 @@ function TasksTab({ filters }: { filters: MetricsFilters }) {
           }}
         />
         {(['', 'COMPLETED', 'FAILED'] as const).map(s => (
-          <button key={s} onClick={() => setStatusFilter(s)} style={{
+          <button key={s} type="button" aria-pressed={statusFilter === s} onClick={() => setStatusFilter(s)} style={{
             background: statusFilter === s ? T.accentDim : T.elevated,
             border: `1px solid ${statusFilter === s ? T.accent : T.border}`,
             color: statusFilter === s ? T.accent : T.muted,
@@ -585,7 +599,7 @@ function TasksTab({ filters }: { filters: MetricsFilters }) {
                   <thead>
                     <tr>
                       {['Time', 'Process', 'Status', 'Att.', 'Exit', 'NF Action', 'Sample', 'Run', 'Duration', 'CPU%', 'Mem%', 'Peak RSS'].map(h => (
-                        <th key={h} style={{ ...TH_STYLE, textAlign: ['Att.','Exit','Duration','CPU%','Mem%','Peak RSS'].includes(h) ? 'right' : 'left' }}>{h}</th>
+                        <th key={h} scope="col" style={{ ...TH_STYLE, textAlign: ['Att.','Exit','Duration','CPU%','Mem%','Peak RSS'].includes(h) ? 'right' : 'left' }}>{h}</th>
                       ))}
                     </tr>
                   </thead>
@@ -597,7 +611,15 @@ function TasksTab({ filters }: { filters: MetricsFilters }) {
                           onClick={() => setExpandedId(id => id === row.telemetry_id ? null : row.telemetry_id)}
                           style={{ cursor: 'pointer', background: expandedId === row.telemetry_id ? T.elevated : 'transparent' }}
                         >
-                          <td style={COL_STYLE}><span style={{ fontSize: 11, color: T.muted }}>{fmtDate(row.utc_time)}</span></td>
+                          <td style={COL_STYLE}>
+                            {/* Keyboard/screen-reader handle for the row's click-to-expand detail. */}
+                            <button type="button" aria-expanded={expandedId === row.telemetry_id}
+                              aria-label={`${fmtDate(row.utc_time)} ${row.process}: ${expandedId === row.telemetry_id ? 'hide' : 'show'} details and logs`}
+                              onClick={e => { e.stopPropagation(); setExpandedId(id => id === row.telemetry_id ? null : row.telemetry_id) }}
+                              style={{ background: 'transparent', border: 'none', padding: 0, cursor: 'pointer', font: 'inherit', fontSize: 11, color: T.muted, textAlign: 'left' }}>
+                              {fmtDate(row.utc_time)}
+                            </button>
+                          </td>
                           <td style={COL_STYLE}><span style={{ fontFamily: 'DM Mono, monospace', fontSize: 11 }}>{row.process}</span></td>
                           <td style={COL_STYLE}><StatusBadge status={row.status} /></td>
                           <td style={{ ...COL_STYLE, textAlign: 'right' }}>
@@ -721,20 +743,20 @@ export default function MetricsPage({ pollInterval = 30_000 }: { pollInterval?: 
     <PageWrap>
       <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'flex-start' }}>
         <div>
-          <div style={{ fontSize: 20, fontWeight: 700, color: T.text }}>Process Metrics</div>
+          <h1 style={{ fontSize: 20, fontWeight: 700, color: T.text }}>Process Metrics</h1>
           <div style={{ fontSize: 13, color: T.muted, marginTop: 4 }}>
             Task-level telemetry across all Nextflow runs · {windowDesc}{filterDesc}
           </div>
         </div>
         <div style={{ display: 'flex', alignItems: 'center', gap: 8, paddingTop: 4 }}>
           {lastUpdated && <span style={{ fontSize: 11, color: T.muted }}>{fmtUpdated(lastUpdated)}</span>}
-          <button onClick={refresh} style={{ background: T.elevated, border: `1px solid ${T.border}`, color: T.muted, fontSize: 11, cursor: 'pointer', borderRadius: 4, padding: '3px 8px' }}>↻</button>
+          <RefreshButton onClick={refresh} />
         </div>
       </div>
       <FilterBar filters={filters} onChange={setFilters} workflows={workflows} />
       <div style={{ display: 'flex', gap: 2, borderBottom: `1px solid ${T.border}` }}>
         {TABS.map(t => (
-          <button key={t.id} onClick={() => setTab(t.id)} style={{
+          <button key={t.id} type="button" aria-pressed={tab === t.id} onClick={() => setTab(t.id)} style={{
             background: 'none', border: 'none', cursor: 'pointer',
             padding: '8px 18px', fontSize: 13, fontWeight: 600,
             color: tab === t.id ? T.accent : T.muted,
