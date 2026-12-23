@@ -143,10 +143,10 @@ def cmd_publish(a) -> None:
         return
     from cdsci.lake import lake_connect  # type: ignore[import-untyped]
 
-    jobs_read_at = datetime.now(UTC)
     with httpx.Client(timeout=60) as client:
         reg = next((r for r in v2.registrations(client)
                     if (r.workflow_id, r.version) == (workflow_id, version)), None)
+        jobs_read_at = datetime.now(UTC) if reg else None  # None: no jobs request made
         jobs = v2.completed_jobs(client, reg) if reg else []
     con = lake_connect(read_only=True)
     try:
@@ -173,10 +173,10 @@ def cmd_bucketed(a) -> None:
         return
     from cdsci.lake import lake_connect  # type: ignore[import-untyped]
 
-    jobs_read_at = datetime.now(UTC)
     with httpx.Client(timeout=60) as client:
         reg = next((r for r in v2.registrations(client)
                     if (r.workflow_id, r.version) == (workflow_id, version)), None)
+        jobs_read_at = datetime.now(UTC) if reg else None  # None: no jobs request made
         jobs = v2.completed_jobs(client, reg) if reg else []
     con = lake_connect(read_only=True)
     try:

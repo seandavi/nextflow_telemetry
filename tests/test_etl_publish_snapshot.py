@@ -10,7 +10,7 @@ import pytest
 from cmgd_release_fixture import MPA, RELEASE_DAY, build_lake, sample_keys
 from test_meta import _base_schema
 
-from nextflow_telemetry.etl import bucketed, publish
+from nextflow_telemetry.etl import bucketed, cli, publish
 from nextflow_telemetry.etl.v2 import CompletedJob, Registration
 from nextflow_telemetry.meta import store
 
@@ -129,3 +129,19 @@ def test_v2_jobs_are_recorded_apart_from_the_lake_snapshot(con, tmp_path, build)
                                        "read_at": "2026-10-08T12:00:00+00:00"}
     versions = {s["ref"]: s["version"] for s in prov.get("source_asset_versions", [])}
     assert not versions.get("nf_telemetry.v2.jobs", "").startswith("snapshot:")
+
+
+@pytest.mark.parametrize(("command", "registered"), [
+    ("publish", True), ("publish", False), ("bucketed", True)])  # bucketed needs a study, so jobs
+def test_cli_records_a_jobs_read_time_only_when_it_read_jobs(tmp_path, monkeypatch, command, registered):
+    import cdsci.lake
+
+    con = build_lake(tmp_path / "lake")
+    monkeypatch.setattr(cdsci.lake, "lake_connect", lambda read_only: con)
+    monkeypatch.setattr(cli.v2, "registrations", lambda client: [REG] if registered else [])
+    monkeypatch.setattr(cli.v2, "completed_jobs", lambda client, reg: JOBS)
+    cli.main([command, "--registration", "/".join(MPA), "--out", str(tmp_path / "store")])
+    [path] = (tmp_path / "store").glob("*/*/provenance.json")
+    read = json.loads(path.read_text())["cmgd"]["v2_jobs"]
+    assert (read["registration_id"], read["n_jobs"]) == ((7, len(JOBS)) if registered else (None, 0))
+    assert (read["read_at"] is not None) == registered
