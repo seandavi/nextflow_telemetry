@@ -222,7 +222,7 @@ function FailuresTable({ rows, loading }: { rows: CohortFailureRow[]; loading: b
     <div style={{ display: 'flex', flexDirection: 'column' }}>
       <div style={{
         display: 'grid',
-        gridTemplateColumns: '180px 1fr 1fr 60px 130px 110px',
+        gridTemplateColumns: '180px 1fr 1fr 60px 60px 110px',
         gap: 12, padding: '8px 12px',
         fontSize: 10, color: T.muted, textTransform: 'uppercase', letterSpacing: '0.06em',
         borderBottom: `1px solid ${T.border}`,
@@ -237,7 +237,7 @@ function FailuresTable({ rows, loading }: { rows: CohortFailureRow[]; loading: b
       {rows.map((r) => (
         <div key={r.telemetry_id} style={{
           display: 'grid',
-          gridTemplateColumns: '180px 1fr 1fr 60px 130px 110px',
+          gridTemplateColumns: '180px 1fr 1fr 60px 60px 110px',
           gap: 12, padding: '8px 12px', alignItems: 'center',
           borderBottom: `1px solid ${T.border}`,
         }}>
@@ -260,7 +260,7 @@ function FailuresTable({ rows, loading }: { rows: CohortFailureRow[]; loading: b
             ) : '—'}
           </div>
           <div style={{ fontSize: 11, color: T.text, textAlign: 'right', fontFamily: 'DM Mono, monospace' }}>{r.attempt}</div>
-          <div style={{ fontSize: 11, color: T.text, textAlign: 'right', fontFamily: 'DM Mono, monospace' }}>{exitLabel(r.exit_code)}</div>
+          <div style={{ fontSize: 11, color: T.text, textAlign: 'right', fontFamily: 'DM Mono, monospace', overflowWrap: 'anywhere' }}>{exitLabel(r.exit_code)}</div>
           <div style={{ fontSize: 11, color: T.muted, textAlign: 'right' }}>{fmtDate(r.utc_time)}</div>
         </div>
       ))}
