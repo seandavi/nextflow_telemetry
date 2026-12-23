@@ -17,9 +17,10 @@ help:
 	@echo ""
 	@echo "Quality checks"
 	@echo "  just test          Run pytest suite (tests/test_api.py and future tests)."
+	@echo "  just test-offline  Run the tests that need no Docker."
 	@echo "  just typecheck     Run mypy against nextflow_telemetry package."
 	@echo "  just check         Run typecheck then tests (good pre-commit baseline)."
-	@echo "  just ci            CI-equivalent local gate: sync dev deps, typecheck, tests."
+	@echo "  just ci            CI-equivalent local gate: typecheck, tests, nf-client, frontend."
 	@echo ""
 	@echo "Data and dispatch"
 	@echo "  just seed          Register samples + workflow from ArtachoA_2021_sample.tsv."
@@ -73,6 +74,10 @@ migrate:
 test:
 	uv run pytest
 
+# Tests that need no Docker (all but the ones using the Postgres container).
+test-offline:
+	uv run pytest -m "not db"
+
 # Static type checks.
 typecheck:
 	uv run mypy src/nextflow_telemetry
@@ -80,11 +85,13 @@ typecheck:
 # Fast pre-commit quality gate.
 check: typecheck test
 
-# CI-equivalent local gate for reproducible verification.
+# Same checks as .github/workflows/checks.yml (the Worker and contract suites are in contract.yml).
 ci:
 	uv sync --group dev --frozen
-	uv run mypy nextflow_telemetry
+	uv run mypy src/nextflow_telemetry
 	uv run pytest
+	uv run --project packages/nf_client --group dev --frozen pytest packages/nf_client/tests
+	cd frontend && npm ci && npm run build && npm run check
 
 # Start postgres only (for local dev without full stack).
 up-db:

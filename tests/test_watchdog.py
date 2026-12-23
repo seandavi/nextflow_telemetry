@@ -1,10 +1,15 @@
 """config/nf_tel_watchdog.sh: the run-directory sweep (#240, run-dir cleanup)."""
 import os
+import shutil
 import subprocess
 import time
 from pathlib import Path
 
+import pytest
+
 WATCHDOG = Path(__file__).resolve().parents[1] / "config" / "nf_tel_watchdog.sh"
+
+pytestmark = pytest.mark.skipif(shutil.which("flock") is None, reason="the watchdog needs flock (Linux)")
 
 
 def _setup(tmp_path, squeue_out: str, squeue_rc: int = 0):

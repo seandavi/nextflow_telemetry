@@ -105,7 +105,7 @@ just check      # mypy type-check + pytest
 Or run individual steps:
 
 ```bash
-uv run mypy nextflow_telemetry   # type checking
+uv run mypy src/nextflow_telemetry   # type checking
 uv run pytest                    # unit/integration tests
 ```
 
@@ -113,7 +113,7 @@ Minimum checks:
 
 - `GET /health` responds with 200.
 - `POST /telemetry` successfully writes an event to Postgres.
-- `uv run mypy nextflow_telemetry` reports no errors.
+- `uv run mypy src/nextflow_telemetry` reports no errors.
 
 When adding non-trivial logic, please include corresponding tests under the `tests/` directory using the `test_*.py` naming convention.
 
