@@ -1,4 +1,4 @@
-import { useState, useEffect } from 'react'
+import { Fragment, useState, useEffect } from 'react'
 import { T } from '../tokens'
 import { usePoll, fmtUpdated } from '../lib/usePoll'
 import { fmtNum } from '../lib/format'
@@ -10,7 +10,8 @@ import DataTable, { Column } from '../components/DataTable'
 import Badge, { BadgeVariant } from '../components/Badge'
 import Panel from '../components/Panel'
 import PageWrap from '../components/PageWrap'
-import type { RunListItem, RunDetail } from '../types'
+import TaskLogViewer from '../components/TaskLogViewer'
+import type { FailedTask, RunListItem, RunDetail } from '../types'
 
 // Map the server-derived run classification to a badge colour.
 function classVariant(c: string): BadgeVariant {
@@ -35,6 +36,55 @@ const CLASS_HELP: Record<string, string> = {
 
 function ts(v: string | null): string {
   return v ? v.replace('T', ' ').slice(0, 19) : '—'
+}
+
+/** A run's failed tasks; a row's process button shows that task's logs under it. */
+function FailedTasksTable({ runName, tasks }: { runName: string; tasks: FailedTask[] }) {
+  const [expanded, setExpanded] = useState<number | null>(null)
+  return (
+    <div style={{ overflowX: 'auto', border: `1px solid ${T.border}`, borderRadius: 6, background: T.elevated }}>
+      <table style={{ width: '100%', borderCollapse: 'collapse', fontSize: 11.5, textAlign: 'left' }}>
+        <thead>
+          <tr style={{ borderBottom: `1px solid ${T.border}`, color: T.muted }}>
+            <th scope="col" style={{ padding: '6px 8px' }}>Process</th>
+            <th scope="col" style={{ padding: '6px 8px' }}>Sample ID</th>
+            <th scope="col" style={{ padding: '6px 8px' }}>Attempt</th>
+            <th scope="col" style={{ padding: '6px 8px' }}>Exit</th>
+            <th scope="col" style={{ padding: '6px 8px' }}>Error Action</th>
+          </tr>
+        </thead>
+        <tbody>
+          {tasks.map((task, idx) => (
+            <Fragment key={idx}>
+              <tr style={{ borderBottom: idx < tasks.length - 1 ? `1px solid ${T.border}` : 'none' }}>
+                <td style={{ padding: '6px 8px', fontFamily: 'DM Mono, monospace' }}>
+                  <button type="button" aria-expanded={expanded === idx}
+                    aria-label={`${expanded === idx ? 'Hide' : 'Show'} logs for ${task.process}, sample ${task.sample_id ?? 'unknown'}, attempt ${task.attempt}`}
+                    onClick={() => setExpanded(expanded === idx ? null : idx)}
+                    style={{ color: T.accent, cursor: 'pointer', textDecoration: 'underline', background: 'transparent', border: 'none', padding: 0, font: 'inherit', textAlign: 'left' }}>
+                    {task.process}
+                  </button>
+                </td>
+                <td style={{ padding: '6px 8px', fontFamily: 'DM Mono, monospace' }}>{task.sample_id ?? '—'}</td>
+                <td style={{ padding: '6px 8px' }}>{task.attempt}</td>
+                <td style={{ padding: '6px 8px', fontFamily: 'DM Mono, monospace', color: T.red }}>{exitLabel(task.exit_code)}</td>
+                <td style={{ padding: '6px 8px', color: T.amber }}>{task.error_action ?? '—'}</td>
+              </tr>
+              {expanded === idx && (
+                <tr style={{ borderBottom: `1px solid ${T.border}` }}>
+                  <td colSpan={5} style={{ padding: '4px 8px 12px' }}>
+                    {task.task_hash
+                      ? <TaskLogViewer runName={runName} taskHash={task.task_hash} />
+                      : <div style={{ color: T.muted, fontSize: 12 }}>No task hash available — logs cannot be retrieved.</div>}
+                  </td>
+                </tr>
+              )}
+            </Fragment>
+          ))}
+        </tbody>
+      </table>
+    </div>
+  )
 }
 
 function RunDrawer({ runName, onClose }: { runName: string; onClose: () => void }) {
@@ -115,30 +165,7 @@ function RunDrawer({ runName, onClose }: { runName: string; onClose: () => void 
           {detail.failed_tasks && detail.failed_tasks.length > 0 && (
             <div style={{ marginTop: 6 }}>
               <h3 style={{ fontSize: 12.5, fontWeight: 600, color: T.red, marginBottom: 8 }}>Failed / Aborted Tasks ({detail.failed_tasks.length})</h3>
-              <div style={{ overflowX: 'auto', border: `1px solid ${T.border}`, borderRadius: 6, background: T.elevated }}>
-                <table style={{ width: '100%', borderCollapse: 'collapse', fontSize: 11.5, textAlign: 'left' }}>
-                  <thead>
-                    <tr style={{ borderBottom: `1px solid ${T.border}`, color: T.muted }}>
-                      <th scope="col" style={{ padding: '6px 8px' }}>Process</th>
-                      <th scope="col" style={{ padding: '6px 8px' }}>Sample ID</th>
-                      <th scope="col" style={{ padding: '6px 8px' }}>Attempt</th>
-                      <th scope="col" style={{ padding: '6px 8px' }}>Exit</th>
-                      <th scope="col" style={{ padding: '6px 8px' }}>Error Action</th>
-                    </tr>
-                  </thead>
-                  <tbody>
-                    {detail.failed_tasks.map((task, idx) => (
-                      <tr key={idx} style={{ borderBottom: idx < detail.failed_tasks!.length - 1 ? `1px solid ${T.border}` : 'none' }}>
-                        <td style={{ padding: '6px 8px', fontFamily: 'DM Mono, monospace', color: T.accent }}>{task.process}</td>
-                        <td style={{ padding: '6px 8px', fontFamily: 'DM Mono, monospace' }}>{task.sample_id ?? '—'}</td>
-                        <td style={{ padding: '6px 8px' }}>{task.attempt}</td>
-                        <td style={{ padding: '6px 8px', fontFamily: 'DM Mono, monospace', color: T.red }}>{exitLabel(task.exit_code)}</td>
-                        <td style={{ padding: '6px 8px', color: T.amber }}>{task.error_action ?? '—'}</td>
-                      </tr>
-                    ))}
-                  </tbody>
-                </table>
-              </div>
+              <FailedTasksTable runName={runName} tasks={detail.failed_tasks} />
             </div>
           )}
 
