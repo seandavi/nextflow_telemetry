@@ -119,8 +119,8 @@ def _hub(con: duckdb.DuckDBPyConnection, sid: int, workflow_id: str, version: st
     xref = (f"SELECT readset_id, min(nullif(biosample, '')) AS acc, "
             "string_agg(DISTINCT biosample, ';' ORDER BY biosample) AS biosample, "
             "string_agg(DISTINCT bioproject, ';' ORDER BY bioproject) AS bioproject "
-            f"FROM lake.{publish.META_SCHEMA}.sample_xref GROUP BY readset_id"
-            if publish._has_meta(con, "sample_xref") else
+            f"FROM {publish._meta_at('sample_xref', sid)} GROUP BY readset_id"
+            if publish._has_meta(con, "sample_xref", sid) else
             "SELECT NULL::VARCHAR AS readset_id, NULL::VARCHAR AS acc, NULL::VARCHAR AS biosample, "
             "NULL::VARCHAR AS bioproject WHERE false")
     # ponytail: accessions sort as strings, so the files' min/max statistics are the
@@ -225,25 +225,25 @@ def _fact(con: duckdb.DuckDBPyConnection, table: str, sid: int, workflow_id: str
     return files
 
 
-def _metadata(con: duckdb.DuckDBPyConnection) -> list[tuple[str, list[str], str]]:
-    """(table, sort order, SELECT) for each metadata table the lake has. They are
+def _metadata(con: duckdb.DuckDBPyConnection, sid: int) -> list[tuple[str, list[str], str]]:
+    """(table, sort order, SELECT) for each metadata table the lake has at ``sid``. They are
     ``publish.META_TABLES`` read against the hub: where a release's table leads
     with study_name, these lead with the accession."""
-    meta, out = f"lake.{publish.META_SCHEMA}", []
+    out = []
     for table, (view, select) in publish.META_TABLES.items():
-        if not publish._has_meta(con, view):
+        if not publish._has_meta(con, view, sid):
             continue
         if table == "metadata_comparison":  # per study, not per sample
-            out.append((table, ["study_name", "field", "olm_rows"], select.format(
-                meta=meta, samples="(SELECT DISTINCT study_name FROM bucket_members)")))
+            out.append((table, ["study_name", "field", "olm_rows"], publish._meta_select(
+                select, sid, "(SELECT DISTINCT study_name FROM bucket_members)")))
         elif "{samples}" in select:
-            inner = select.format(meta=meta, samples=f"(SELECT {KEY} AS study_name, sample_key, "
-                                                     "readset_id FROM bucket_hub)")
+            inner = publish._meta_select(select, sid, f"(SELECT {KEY} AS study_name, sample_key, "
+                                                      "readset_id FROM bucket_hub)")
             order = [KEY, "sample_key", "field"]
             out.append((table, order, f"SELECT * RENAME (study_name AS {KEY}) FROM ({inner}) "
                                       f"ORDER BY {', '.join(order)}"))
         else:
-            out.append((table, ["source", "release"], select.format(meta=meta)))
+            out.append((table, ["source", "release"], publish._meta_select(select, sid, "")))
     return out
 
 
@@ -280,7 +280,8 @@ def build(con: duckdb.DuckDBPyConnection, workflow_id: str, version: str, out: P
 
     ``con`` has the shared lake attached as ``lake``. ``jobs`` are the registration's
     completed v2 jobs: run accessions, completion times and collections (the study
-    memberships, minus ``exclude_studies``). ``base_url`` is where ``out`` will be
+    memberships, minus ``exclude_studies``). ``snapshot`` is the lake snapshot every
+    lake input is read at (default: the newest). ``base_url`` is where ``out`` will be
     served from (default: the local directory, so ``cmgd.duckdb`` works in place).
     ``memory_limit`` and ``threads`` are set on ``con``: DuckDB's own default is 80%
     of RAM."""
@@ -320,7 +321,7 @@ def build(con: duckdb.DuckDBPyConnection, workflow_id: str, version: str, out: P
         (STUDIES, ["study_name", KEY, "sample_key"],
          f"SELECT m.study_name, h.{KEY}, h.sample_key FROM (SELECT DISTINCT * FROM "
          "bucket_members) m JOIN bucket_hub h USING (sample_key) ORDER BY ALL"),
-        *_metadata(con)]
+        *_metadata(con, sid)]
     for table, order, select in singles:
         t0 = time.monotonic()
         path = out / "tables" / table / "data" / "part-00000.parquet"
@@ -533,7 +534,7 @@ def _git_sha() -> str | None:
 def release(con: duckdb.DuckDBPyConnection, workflow_id: str, version: str, root: Path | str, *,
             jobs: Sequence[CompletedJob] = (), registration: Registration | None = None,
             public_base_url: str = publish.PUBLIC_BASE_URL, today: date | None = None,
-            **build_args) -> dict:
+            jobs_read_at: datetime | None = None, **build_args) -> dict:
     """Build one preview release of a registration into the local store ``root``, as
     dataset ``<workflow_id>-<version>-preview``; returns its manifest. The release is
     staged next to the store and moved in whole, then its own ``releases.json`` and
@@ -563,20 +564,16 @@ def release(con: duckdb.DuckDBPyConnection, workflow_id: str, version: str, root
         # an example study for the snippets: mid-sized, so the queries return something
         study = sorted(studies, key=lambda s: abs(s["n_samples"] - 200))[0]["study_name"] if studies else "…"
         db.close()
-        sources = []
-        if publish._has_meta(con, "source_releases"):
-            r = con.sql("SELECT * REPLACE (loaded_at::VARCHAR AS loaded_at) FROM "
-                        f"lake.{publish.META_SCHEMA}.source_releases WHERE pinned ORDER BY ALL")
-            sources = [dict(zip(r.columns, row)) for row in r.fetchall()]
         publish._write_json(bundle / "provenance.json", {"cmgd": {
             "registration": {"workflow_id": workflow_id, "version": version,
                              "revision": registration.revision if registration else None,
                              "repository_url": registration.repository_url if registration else None,
                              "params": registration.params if registration else None},
             "lake_snapshot": m["lake_snapshot"],
+            "v2_jobs": publish.jobs_read(registration, jobs, jobs_read_at),
             "pipeline_runs": [{"pipeline_version": v, "git_commit": c, "n_samples": n} for v, c, n in ran],
             "databases": DATABASES.get((workflow_id, version)),
-            "metadata_sources": sources,
+            "metadata_sources": publish._source_releases(con, m["lake_snapshot"]),
             "licenses": {t["table"]: t["license"] for t in m["tables"]},
             "citation": publish.CITATION}})
         publish._write_json(bundle / "manifest.json", m)
