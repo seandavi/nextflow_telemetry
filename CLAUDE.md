@@ -50,7 +50,7 @@ Plus a third, in-progress implementation:
   without `/api`); the v1 FastAPI container no longer runs orchestration but still
   serves the production Worker's historical-tier routes until the M8 deploy (ADR-0014); the
   Worker has the historical tier as SQL over `task_events` (#446). See `cf/README.md` for what is and isn't implemented
-  (`/submissions` is not) and for the
+  (`/curated*` and `/auth/*` are not) and for the
   places where it deliberately diverges from the v2 spec. TypeScript, `npm test`.
 
 ### Server layout

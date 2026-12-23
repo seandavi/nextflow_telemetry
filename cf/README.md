@@ -214,7 +214,7 @@ no-op on an already-closed run.
 | `/telemetry`, `/api/runs/{run}/event`, `/runs`, `/runs/{run}` | full |
 | `/samples*` (including `POST /samples/bulk`: NDJSON, ≤ 16 MiB and 100,000 rows, one transaction), `/workflows*`, `/daemons*`, `/task-logs*`, `/cohorts`, `/cohorts/leaderboard`, `/cohorts/{id}/summary` | full |
 | `/submissions`, `/submissions/{id}` | full (ENA lookup in the Worker, one transaction, no write-through; #445) |
-| `/admin/{reconcile-jobs,reset-running,close-run,dead-letter,requeue-dead-letter,job-priority,dispatchability,stats}` | full; `dead-letter` is a GET with `workflow_pk`, `collection` and `resolved` filters, and `requeue-dead-letter` takes optional `workflow_pk`, `collection` and `job_ids` (no body requeues everything) |
+| `/admin/{reconcile-jobs,reset-running,close-run,dead-letter,requeue-dead-letter,job-priority,dispatchability,stats}` | full; `dead-letter` is a GET with `workflow_pk`, `collection` and `resolved` filters, and `requeue-dead-letter` takes optional `workflow_pk`, `collection` and `job_ids` (no body requeues everything; an unknown key is a 422) |
 | `/metrics/processes/running` | full (reads `task_events` of the runs with `status = 'running'`) |
 | `/admin/export` | full, reads the frozen `ControlDO`/`SinkDO` (the M8 `v2_import` source) |
 | `/admin/archive-retired` | full: archives retired versions' jobs to `archive/jobs/<pk>/` (also the `0 6 * * *` Cron Trigger) |

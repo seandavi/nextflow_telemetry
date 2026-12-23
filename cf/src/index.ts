@@ -637,7 +637,7 @@ api.post("/admin/heartbeat-watchdog", describeRoute({ summary: "Deprecated no-op
 
 api.get("/admin/dead-letter", describeRoute({ summary: "List dead-lettered jobs (filters: workflow_pk, collection, resolved)", tags: ["admin"], responses: { "200": { description: "OK", content: { "application/json": { schema: resolver(S.DeadLetterList) } } }, "422": { description: "Bad filter" } } }), async (c) => {
   const pk = c.req.query("workflow_pk");
-  if (pk !== undefined && !/^-?\d+$/.test(pk)) return c.json({ detail: "workflow_pk must be an integer" }, 422);
+  if (pk !== undefined && !(/^-?\d+$/.test(pk) && S.Int4.safeParse(Number(pk)).success)) return c.json({ detail: "workflow_pk must be an integer" }, 422);
   const resolvedQ = c.req.query("resolved");
   const resolvedValues: Record<string, boolean> = { true: true, "1": true, false: false, "0": false };
   if (resolvedQ !== undefined && !(resolvedQ in resolvedValues)) return c.json({ detail: "resolved must be true or false" }, 422);

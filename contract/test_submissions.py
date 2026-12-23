@@ -18,8 +18,9 @@ def ena_accession() -> str:
     return accession
 
 
-def test_submission_rejects_non_study_accession(api: httpx.Client) -> None:
-    assert api.post("submissions", json={"accession": "SRR1"}).status_code == 400
+@pytest.mark.parametrize("accession", ["SRR1", ""])
+def test_submission_rejects_non_study_accession(api: httpx.Client, accession: str) -> None:
+    assert api.post("submissions", json={"accession": accession}).status_code == 400
 
 
 def test_submission_needs_accession(api: httpx.Client) -> None:
