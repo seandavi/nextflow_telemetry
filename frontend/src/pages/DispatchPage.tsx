@@ -271,7 +271,8 @@ function WatchdogPanel() {
         {result && (
           <div style={{ display: 'flex', gap: 12 }}>
             <KPICard label="Runs failed" value={result.stale_runs_failed}
-              sub={`no heartbeat > ${result.stale_after_minutes}m`} accent={result.stale_runs_failed ? T.red : T.green} />
+              sub={`no heartbeat > ${result.stale_after_minutes}m`} accent={result.stale_runs_failed ? T.red : T.green}
+              status={result.stale_runs_failed ? 'bad' : 'ok'} statusLabel={result.stale_runs_failed ? 'Stale runs failed' : 'None stale'} />
             <KPICard label="Jobs swept" value={result.jobs_swept.toLocaleString()}
               sub="retry / dead-letter" accent={T.amber} />
           </div>
@@ -300,7 +301,7 @@ export default function DispatchPage() {
     return (
       <PageWrap>
         <div>
-          <div style={{ fontSize: 20, fontWeight: 700, color: T.text }}>Dispatch & Admin</div>
+          <h1 style={{ fontSize: 20, fontWeight: 700, color: T.text }}>Dispatch & Admin</h1>
           <div style={{ fontSize: 13, color: T.muted, marginTop: 4 }}>
             Claim batches, confirm submissions, requeue expired claims, reconcile jobs
           </div>
@@ -342,14 +343,14 @@ export default function DispatchPage() {
   return (
     <PageWrap>
       <div>
-        <div style={{ fontSize: 20, fontWeight: 700, color: T.text }}>Dispatch & Admin</div>
+        <h1 style={{ fontSize: 20, fontWeight: 700, color: T.text }}>Dispatch & Admin</h1>
         <div style={{ fontSize: 13, color: T.muted, marginTop: 4 }}>
           Claim batches, confirm submissions, requeue expired claims, reconcile jobs
         </div>
       </div>
       <div style={{ display: 'flex', gap: 2, borderBottom: `1px solid ${T.border}` }}>
         {TABS.map(t => (
-          <button key={t.id} onClick={() => setTab(t.id)} style={{
+          <button key={t.id} type="button" aria-pressed={tab === t.id} onClick={() => setTab(t.id)} style={{
             background: 'none', border: 'none', cursor: 'pointer',
             padding: '8px 18px', fontSize: 13, fontWeight: 600,
             color: tab === t.id ? T.accent : T.muted,

@@ -69,7 +69,7 @@ export default function StudiesPage({ pollInterval = 30_000 }: { pollInterval?: 
 
   return (
     <PageWrap>
-      <StudyHeadline s={s} actions={
+      <StudyHeadline s={s} level={1} actions={
         <>
           <span style={{ fontSize: 11, color: T.muted, alignSelf: 'center' }}>{fmtUpdated(lastUpdated)}</span>
           <Btn variant="ghost" onClick={refresh}>Refresh</Btn>
@@ -79,7 +79,7 @@ export default function StudiesPage({ pollInterval = 30_000 }: { pollInterval?: 
       <Panel>
         <div style={{ display: 'flex', flexDirection: 'column', gap: 12, marginBottom: 16 }}>
           <div style={{ maxWidth: 360 }}>
-            <Input value={search} onChange={setSearch} placeholder="Search study, disease, body site, BioProject" />
+            <Input ariaLabel="Search studies" value={search} onChange={setSearch} placeholder="Search study, disease, body site, BioProject" />
           </div>
           <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap', alignItems: 'center' }}>
             <span style={{ fontSize: 10, color: T.muted, textTransform: 'uppercase', letterSpacing: '0.06em', width: 70 }}>Status</span>

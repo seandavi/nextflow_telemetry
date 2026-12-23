@@ -13,6 +13,8 @@ import DonutChart from '../components/DonutChart'
 import Panel from '../components/Panel'
 import PageWrap from '../components/PageWrap'
 import NotAvailable from '../components/NotAvailable'
+import RefreshButton from '../components/RefreshButton'
+import { levelAbove } from '../lib/a11y'
 import type { ProcessSummaryResponse, RunningProcessesResponse, RunningProcessRow, TopFailureRow, TopRetryRow, TopFailureExitCodeRow, DispatchabilityResult } from '../types'
 
 function StuckWorkBanner({ data }: { data: DispatchabilityResult }) {
@@ -23,7 +25,7 @@ function StuckWorkBanner({ data }: { data: DispatchabilityResult }) {
       borderRadius: 8, padding: '12px 16px', marginBottom: 16,
     }}>
       <div style={{ color: T.red, fontWeight: 700, fontSize: 14, marginBottom: 4 }}>
-        ⚠ {fmtNum(data.stuck_pending_total)} pending job{data.stuck_pending_total === 1 ? '' : 's'} with no active daemon to claim them
+        <span aria-hidden="true">⚠ </span>{fmtNum(data.stuck_pending_total)} pending job{data.stuck_pending_total === 1 ? '' : 's'} with no active daemon to claim them
       </div>
       <div style={{ color: T.text, fontSize: 13, lineHeight: 1.6 }}>
         {data.active_daemons} active daemon{data.active_daemons === 1 ? '' : 's'} heartbeating.
@@ -89,7 +91,7 @@ function RunningPanel({ data }: { data: RunningProcessesResponse }) {
               { key: 'queued',  label: 'Queued',  align: 'right', mono: true,
                 render: v => (v as number) > 0
                   ? <span style={{ color: T.amber }}>{fmtNum(v as number)}</span>
-                  : <span style={{ color: T.border }}>—</span> },
+                  : <span style={{ color: T.muted }}>—</span> },
             ]}
             rows={by_process}
           />
@@ -116,6 +118,7 @@ export default function OverviewPage({ pollInterval = 30_000 }: { pollInterval?:
   if (!summary || !running) {
     return (
       <PageWrap>
+        <h1 className="sr-only">Overview</h1>
         <div style={{ color: T.muted, fontSize: 14, padding: '32px 0' }}>Loading…</div>
       </PageWrap>
     )
@@ -124,6 +127,7 @@ export default function OverviewPage({ pollInterval = 30_000 }: { pollInterval?:
   if (summary === NOT_AVAILABLE) {
     return (
       <PageWrap>
+        <h1 className="sr-only">Overview</h1>
         {dispatchability && <StuckWorkBanner data={dispatchability} />}
         <StudyHeadline s={studies} />
         <Panel>
@@ -145,6 +149,7 @@ export default function OverviewPage({ pollInterval = 30_000 }: { pollInterval?:
 
   return (
     <PageWrap>
+      <h1 className="sr-only">Overview</h1>
       {dispatchability && <StuckWorkBanner data={dispatchability} />}
       <StudyHeadline s={studies} />
       <div>
@@ -153,7 +158,7 @@ export default function OverviewPage({ pollInterval = 30_000 }: { pollInterval?:
           actions={
             <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
               {lastUpdated && <span style={{ fontSize: 11, color: T.muted }}>{fmtUpdated(lastUpdated)}</span>}
-              <button onClick={refresh} style={{ background: T.elevated, border: `1px solid ${T.border}`, color: T.muted, fontSize: 11, cursor: 'pointer', borderRadius: 4, padding: '3px 8px' }}>↻</button>
+              <RefreshButton onClick={refresh} />
             </div>
           }
         />
@@ -181,7 +186,7 @@ export default function OverviewPage({ pollInterval = 30_000 }: { pollInterval?:
                   { key: 'failed',          label: 'Failed',   align: 'right', mono: true, render: v => fmtNum(v as number) },
                   { key: 'total_completed', label: 'Total',    align: 'right', mono: true, render: v => fmtNum(v as number) },
                   { key: 'failure_pct',     label: 'Rate',
-                    render: v => <MiniBar pct={v as number} color={(v as number) > 6 ? T.red : (v as number) > 4 ? T.amber : T.accent} /> },
+                    render: v => { const l = levelAbove(v as number, 4, 6); return <MiniBar pct={v as number} level={l} color={l === 'ok' ? T.accent : undefined} /> } },
                 ]}
                 rows={summary.top_failures}
               />
