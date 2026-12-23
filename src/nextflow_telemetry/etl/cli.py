@@ -57,14 +57,20 @@ def _label(reg: v2.Registration) -> str:
 
 
 def _each(a, run) -> None:
-    """Open the lake once, call ``run(con, reg, ingested, todo)`` per registration."""
+    """Open the lake once, call ``run(con, reg, ingested, todo)`` per registration.
+    ``run`` returns how many samples failed, if any; the command then exits nonzero,
+    after every registration had its turn."""
+    failed = 0
     con = lake.connect()
     try:
         for reg in _registrations(a):
             ingested = lake.ingested_keys(con, reg.workflow_id, reg.version)
-            run(con, reg, ingested, _pending(reg, ingested))
+            failed += run(con, reg, ingested, _pending(reg, ingested)) or 0
     finally:
         con.close()
+    if failed:
+        raise SystemExit(f"{failed} sample(s) not ingested: unreadable or missing outputs "
+                         "(logged above); they stay pending")
 
 
 def cmd_status(a) -> None:
@@ -79,8 +85,10 @@ def cmd_ingest(a) -> None:
         todo = todo[: a.limit] if a.limit is not None else todo
         if not todo:
             print(f"{_label(reg)}: nothing to ingest")
-            return
-        print(f"{_label(reg)}: {json.dumps(engine.process(con, reg, todo, a.batch_size))}")
+            return 0
+        summary = engine.process(con, reg, todo, a.batch_size)
+        print(f"{_label(reg)}: {json.dumps(summary)}")
+        return summary["failed"]
     _each(a, run)
 
 
@@ -91,9 +99,10 @@ def cmd_tick(a) -> None:
             age = f"{oldest_h:.1f}h" if oldest_h else "-"
             print(f"{_label(reg)}: backlog {len(todo)} < {a.threshold} "
                   f"(oldest {age} < {a.max_age_hours}h) — skipping")
-            return
+            return 0
         summary = engine.process(con, reg, todo[: a.limit], a.batch_size)
         print(f"{_label(reg)}: {json.dumps(summary)}")
+        return summary["failed"]
     _each(a, run)
 
 

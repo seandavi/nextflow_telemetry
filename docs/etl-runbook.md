@@ -21,7 +21,14 @@ has an `OutputSpec` (`etl/specs.py`):
 3. Per sample (8 in parallel): finds `MARK_COMPLETE` under
    `r2:cmgd-raw/<workflow_id>/<version>/<key>/`, then, for `cmgd_nextflow 2.2.1`
    only, under the legacy GCS base `gs1:cmgd-data/results/cMDv4/`. Never LISTs.
-   Unpublished samples stay pending.
+   Unpublished samples stay pending. Every output in the registration's spec is
+   required unless the pipeline was told to skip its step (`skip_rarefied`,
+   `skip_humann`, `skip_kraken`, `skip_resistome` in the manifest or the
+   registration's params; counted in the summary's `skipped_outputs`). A sample with
+   an output that is missing, empty or can't be read (auth, network, server error) is
+   logged, counted as `failed` and stays pending. The command still ingests the
+   rest, then exits 1, so the unit's `OnFailure` notifies on every tick until the
+   sample is fixed.
 4. Per `--batch-size` (500) samples: one `ops.run` (one `lake_ops.run` row), one
    insert per table in one attributed snapshot, sorted by
    (study_name, sample_key, feature), then `ops.set_watermark(source='cmgd',

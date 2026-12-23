@@ -8,7 +8,9 @@ from __future__ import annotations
 
 import gzip
 import hashlib
+import json
 import os
+import shutil
 import time
 from pathlib import Path
 
@@ -17,7 +19,7 @@ import pytest
 from cdsci.lake import Settings, ops
 from test_etl_parsers import FIX, PRESENCE, manifest_230
 
-from nextflow_telemetry.etl import engine, lake, source, v2
+from nextflow_telemetry.etl import cli, engine, lake, source, v2
 from nextflow_telemetry.etl import parsers as P
 from nextflow_telemetry.etl.specs import BRANCHES
 
@@ -43,6 +45,7 @@ def publish(base: Path, reg: v2.Registration, key: str, manifest: bytes,
         for src, dst in (("marker_rel_ab_w_read_stats.tsv", "metaphlan_markers/marker_rel_ab_w_read_stats.tsv.gz"),
                          ("marker_abundance.tsv", "metaphlan_markers/marker_abundance.tsv.gz"),
                          ("bracken.species.txt", "kraken/bracken.species.txt.gz"),
+                         ("bracken.species.txt", "kraken/bracken.genus.txt.gz"),
                          ("card_kma.res", "resistome/card_kma.res.gz")):
             _put(d / branch / dst, gzip.compress((FIX / "2.2.1" / src).read_bytes()))
         _put(d / branch / "metaphlan_markers/marker_presence.tsv.gz", gzip.compress(PRESENCE))
@@ -171,6 +174,91 @@ def test_ingest_is_idempotent_and_isolated_per_registration(storage, con):
         ("cmgd_mpa4.2", RS, None, RS, "ZellerG_2014", None, "mpa4.2.2_vJan25", None),
         ("cmgd_nextflow", MD5, MD5, None, "ZellerG_2014", "mpa_vJan25_CHOCOPhlAnSGB_202503", None, None),
     ]
+
+
+@pytest.mark.parametrize("lost", ["manifest.json", "rarefied_data/resistome/card_kma.res.gz",
+                                  "humann/humann3.9/out_pathabundance.tsv.gz"])
+@pytest.mark.parametrize("failure", ["unreadable", "missing"])
+def test_incomplete_sample_stays_pending_until_it_reads(storage, con, monkeypatch, caplog, lost, failure):
+    """#327: neither a failed read nor a missing output may put the sample in the
+    done-set, or lose the rest of the batch."""
+    r2, _ = storage
+    publish(r2, H39, "RS.good", manifest_230("humann3.9", "mpa4.1.1_vJun23"), H39_FILES)
+    path = str(r2 / "cmgd_humann3.9" / "2.3.0" / RS / lost)
+    read = source._cat
+
+    def cat(p):
+        if p != path:
+            return read(p)
+        if failure == "missing":
+            return None
+        raise source.StorageError(f"rclone cat {p}: exit 1: 403 Forbidden")
+
+    jobs = [job(RS, None), job("RS.good", None)]
+    with monkeypatch.context() as m:
+        m.setattr(source, "_cat", cat)
+        s = engine.process(con, H39, jobs)
+    assert (s["ingested"], s["failed"], s["skipped_unpublished"]) == (1, 1, 0)
+    assert lake.ingested_keys(con, "cmgd_humann3.9", "2.3.0") == {"RS.good"}
+    for t in TABLES:  # nothing partial either
+        assert not con.execute(f"SELECT 1 FROM lake.cmgd.{t} WHERE sample_key = ?", [RS]).fetchall()
+    assert RS in caplog.text and lost in caplog.text
+
+    todo = engine.pending(jobs, lake.ingested_keys(con, "cmgd_humann3.9", "2.3.0"))
+    s = engine.process(con, H39, todo)  # the next tick, storage working again
+    assert (s["ingested"], s["failed"]) == (1, 0)
+    assert lake.ingested_keys(con, "cmgd_humann3.9", "2.3.0") == {RS, "RS.good"}
+
+
+def test_unreadable_mark_complete_is_a_failure_not_unpublished(storage, con, monkeypatch):
+    def exists(path):
+        raise source.StorageError("503")
+
+    monkeypatch.setattr(source, "_exists", exists)
+    s = engine.process(con, MPA, [job(RS, None)])
+    assert (s["ingested"], s["failed"], s["skipped_unpublished"]) == (0, 1, 0)
+
+
+def test_steps_the_pipeline_skipped_are_not_required(storage, con):
+    """skip_rarefied and skip_humann come from the manifest, skip_kraken from the
+    registration. Without a rarefied branch the full one is at the sample root."""
+    r2, _ = storage
+    reg = v2.Registration(2, "cmgd_humann3.9", "2.3.0", {"skip_kraken": True})
+    manifest = json.loads(manifest_230(None))
+    manifest["parameters"]["skip_rarefied"] = True
+    publish(r2, reg, "RS.skips", json.dumps(manifest).encode())
+    d = r2 / "cmgd_humann3.9" / "2.3.0" / "RS.skips"
+    for step in ("metaphlan_markers", "resistome"):
+        (d / "full_data" / step).rename(d / step)
+    for branch in BRANCHES:
+        shutil.rmtree(d / branch)
+
+    s = engine.process(con, reg, [job("RS.skips", None)])
+    assert (s["ingested"], s["failed"]) == (1, 0)
+    assert s["skipped_outputs"] == {"skip_rarefied": 1, "skip_humann": 1, "skip_kraken": 1}
+    assert set(s["tables"]) >= {"taxonomic_profile_metaphlan", "resistome", "marker_presence"}
+    assert con.execute("SELECT DISTINCT data_type FROM lake.cmgd.taxonomic_profile_metaphlan"
+                       ).fetchall() == [("full_data",)]
+    assert counts(con, "taxonomic_profile_bracken") == {}
+
+
+@pytest.mark.parametrize("command", ["ingest", "tick"])
+def test_cli_exits_nonzero_after_every_registration(monkeypatch, capsys, command):
+    class Con:
+        def close(self):
+            pass
+
+    monkeypatch.setattr(lake, "connect", Con)
+    monkeypatch.setattr(lake, "ingested_keys", lambda *a: set())
+    monkeypatch.setattr(cli, "_registrations", lambda a: [H39, MPA])
+    monkeypatch.setattr(cli, "_pending", lambda reg, ingested: [job(RS, None)])
+    failed = {"cmgd_humann3.9": 1, "cmgd_mpa4.2": 0}
+    monkeypatch.setattr(engine, "process", lambda con, reg, *a: {"failed": failed[reg.workflow_id]})
+    with pytest.raises(SystemExit, match="1 sample"):
+        cli.main([command])
+    assert "cmgd_mpa4.2" in capsys.readouterr().out  # the one after the failure still ran
+    failed["cmgd_humann3.9"] = 0
+    cli.main([command])
 
 
 def test_batches_are_ops_runs_with_attributed_snapshots(storage, con):

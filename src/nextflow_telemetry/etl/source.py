@@ -20,21 +20,45 @@ LEGACY_BASES: dict[tuple[str, str], tuple[str, ...]] = {
 }
 
 
+# rclone's exit codes for "directory not found" and "file not found". On a bucket
+# remote a missing object is usually exit 0 with no output instead.
+_NOT_FOUND = (3, 4)
+
+
+class StorageError(RuntimeError):
+    """An object couldn't be read, so whether it exists is unknown."""
+
+
+class MissingOutput(StorageError):
+    """Storage answered, but an object that must be there is absent or empty."""
+
+
+def _rclone(command: str, path: str) -> bytes:
+    """rclone's stdout; empty if ``path`` doesn't exist. Any other failure (auth,
+    network, server, config), after rclone's own low-level retries, raises."""
+    r = subprocess.run(["rclone", command, path], capture_output=True)
+    if r.returncode in _NOT_FOUND:
+        return b""
+    if r.returncode:
+        raise StorageError(f"rclone {command} {path}: exit {r.returncode}: "
+                           f"{r.stderr.decode('utf-8', 'replace').strip()[-500:]}")
+    return r.stdout
+
+
 def _exists(path: str) -> bool:
-    r = subprocess.run(["rclone", "lsf", path], capture_output=True, text=True)
-    return r.returncode == 0 and bool(r.stdout.strip())
+    return bool(_rclone("lsf", path).strip())
 
 
 def _cat(path: str) -> bytes | None:
-    r = subprocess.run(["rclone", "cat", path], capture_output=True)
-    return r.stdout if r.returncode == 0 and r.stdout else None
+    return _rclone("cat", path) or None
 
 
 def locate(workflow_id: str, version: str, sample_key: str) -> str | None:
     """The sample's publish prefix, or None if it isn't published yet.
 
     MARK_COMPLETE is the last object the pipeline writes, so its presence means
-    the full output set is durably there. One stat per base, never a LIST."""
+    the full output set is durably there. One stat per base, never a LIST. Raises
+    StorageError if a base can't be read."""
     for base in (SOURCE_BASE, *LEGACY_BASES.get((workflow_id, version), ())):
         prefix = f"{base}/{workflow_id}/{version}/{sample_key}"
         if _exists(f"{prefix}/MARK_COMPLETE"):
@@ -43,5 +67,14 @@ def locate(workflow_id: str, version: str, sample_key: str) -> str | None:
 
 
 def fetch(prefix: str, subpath: str) -> bytes | None:
-    """Fetch one object's bytes; None if it's absent (a tolerated skipped branch/step)."""
+    """Fetch one object's bytes; None if it's absent (or empty). Raises StorageError
+    if it couldn't be read."""
     return _cat(f"{prefix}/{subpath}")
+
+
+def require(prefix: str, subpath: str) -> bytes:
+    """Fetch an object that must exist; raises MissingOutput if it doesn't."""
+    data = fetch(prefix, subpath)
+    if data is None:
+        raise MissingOutput(f"{prefix}/{subpath}: missing or empty")
+    return data
