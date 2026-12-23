@@ -57,6 +57,7 @@ include = ["nextflow_telemetry*"]
 [tool.pytest.ini_options]
 asyncio_mode = "auto"
 testpaths = ["tests"]
+markers = ["db: needs the Postgres container, so Docker (set in tests/conftest.py)"]
 filterwarnings = [
     # Pydantic 2.x emits a spurious warning during importlib.reload in conftest;
     # model aliases work correctly (verified via direct model_validate calls).

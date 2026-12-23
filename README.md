@@ -269,7 +269,8 @@ cd frontend && npm install && npm run dev   # frontend dev server
 ```bash
 just help       # list all commands
 just check      # typecheck + tests
-just ci         # full CI gate (sync --frozen + mypy + pytest)
+just ci         # what .github/workflows/checks.yml runs: mypy, pytest, nf-client, frontend
+just test-offline  # the tests that need no Docker
 just seed       # seed sample catalog from ArtachoA_2021_sample.tsv
 ```
 

@@ -27,8 +27,8 @@ Cross-repo skills (release, config, pipeline-change, ADRs) live in ../cmgd_home;
 - `uv sync --group dev`: Install Python dependencies for local development.
 - `uv run uvicorn nextflow_telemetry.main:app --reload --host 0.0.0.0 --port 8000`: Run API locally (`BLOB_STORE_URL` is required: a local directory or `r2://<bucket>`; `just run` defaults it to `./.blobs`).
 - `curl -X POST ... http://localhost:8000/telemetry`: Send a sample telemetry event (see `README.md` for full payload).
-- `uv run mypy nextflow_telemetry`: Type-check core package.
-- `uv run pytest`: Run API tests in `tests/`.
+- `uv run mypy src/nextflow_telemetry`: Type-check core package.
+- `uv run pytest`: Run API tests in `tests/`. Without Docker, `uv run pytest -m "not db"`; CI runs the rest.
 
 ## Coding Style & Naming Conventions
 - Follow PEP 8 with 4-space indentation.
@@ -44,7 +44,7 @@ Cross-repo skills (release, config, pipeline-change, ADRs) live in ../cmgd_home;
 - Minimum checks before a PR:
   - API health endpoint responds: `GET /health`.
   - Telemetry ingest writes to Postgres via `POST /telemetry`.
-  - `uv run mypy nextflow_telemetry` passes.
+  - `uv run mypy src/nextflow_telemetry` passes.
 - Add new tests under a `tests/` directory using `test_*.py` naming when introducing non-trivial logic.
 
 ## Commit & Pull Request Guidelines

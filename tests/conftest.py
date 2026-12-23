@@ -1,8 +1,9 @@
 """Shared pytest fixtures.
 
-Integration tests use a session-scoped testcontainers postgres instance.
-Schema is created once at session start. Each integration test gets its own
-FastAPI TestClient wired to the shared DB.
+Integration tests use a session-scoped testcontainers postgres instance, started
+with its schema by the first test that needs it. Each integration test gets its own
+FastAPI TestClient wired to the shared DB. Tests that need the container are marked
+``db``; ``pytest -m "not db"`` runs the rest without Docker.
 """
 from __future__ import annotations
 
@@ -21,6 +22,12 @@ os.environ.setdefault("BLOB_STORE_URL", tempfile.mkdtemp(prefix="blobs-"))
 os.environ.setdefault("EVENTS_ARCHIVE_URL", tempfile.mkdtemp(prefix="events-"))
 
 
+def pytest_collection_modifyitems(items: list[pytest.Item]) -> None:
+    for item in items:
+        if "postgres_container" in getattr(item, "fixturenames", ()):
+            item.add_marker("db")
+
+
 # ---------------------------------------------------------------------------
 # Postgres container — one per test session
 # ---------------------------------------------------------------------------
@@ -33,26 +40,22 @@ def postgres_container() -> Generator[PostgresContainer, None, None]:
 
 @pytest.fixture(scope="session")
 def db_asyncpg_url(postgres_container: PostgresContainer) -> str:
-    """asyncpg connection URL for the test database."""
-    return postgres_container.get_connection_url().replace(
+    """asyncpg connection URL for the test database, with all tables created."""
+    url = postgres_container.get_connection_url().replace(
         "postgresql+psycopg2://", "postgresql+asyncpg://"
     )
-
-
-@pytest.fixture(scope="session", autouse=True)
-def create_schema(db_asyncpg_url: str) -> None:
-    """Create all tables once before any tests run."""
     from sqlalchemy.ext.asyncio import create_async_engine
     import nextflow_telemetry.control_db  # noqa: F401
     from nextflow_telemetry.db import metadata
 
     async def _create():
-        engine = create_async_engine(db_asyncpg_url)
+        engine = create_async_engine(url)
         async with engine.begin() as conn:
             await conn.run_sync(metadata.create_all)
         await engine.dispose()
 
     asyncio.run(_create())
+    return url
 
 
 # ---------------------------------------------------------------------------

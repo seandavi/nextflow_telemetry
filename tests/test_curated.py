@@ -1,7 +1,7 @@
 """Integration tests for curated sample annotation endpoints.
 
 All tests use the shared ``integration_client`` fixture (real Postgres via
-testcontainers). The schema is created once per session via the ``create_schema``
+testcontainers). The schema is created once per session via the ``db_asyncpg_url``
 autouse fixture in conftest.py, which calls ``metadata.create_all`` — this
 picks up the two new tables added to db.py.
 """
