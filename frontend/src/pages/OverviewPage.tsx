@@ -2,6 +2,7 @@ import { useState, useEffect } from 'react'
 import { T } from '../tokens'
 import { usePoll, fmtUpdated } from '../lib/usePoll'
 import { fmtNum, fmtPct } from '../lib/format'
+import { exitLabel } from '../lib/legibility'
 import { api, unless501, NOT_AVAILABLE, type NotAvailableValue } from '../lib/api'
 import { useStudies } from '../lib/useStudies'
 import StudyHeadline from '../components/StudyHeadline'
@@ -53,7 +54,7 @@ function ExitCodeChart({ rows }: { rows: TopFailureExitCodeRow[] }) {
       {rows.map(r => (
         <div key={r.exit_code}>
           <div style={{ display: 'flex', justifyContent: 'space-between', marginBottom: 5 }}>
-            <span style={{ fontSize: 12, color: T.text, fontFamily: 'DM Mono, monospace' }}>exit {r.exit_code}</span>
+            <span style={{ fontSize: 12, color: T.text, fontFamily: 'DM Mono, monospace' }}>{exitLabel(r.exit_code, 'exit ')}</span>
             <span style={{ fontSize: 11, color: T.muted }}>{fmtNum(r.failures)}</span>
           </div>
           <div style={{ height: 6, background: T.elevated, borderRadius: 2, overflow: 'hidden' }}>

@@ -3,6 +3,7 @@ import { usePoll, fmtUpdated } from '../lib/usePoll'
 import { useUrlFilters, localInputToIso, isoToLocalInput } from '../lib/useUrlFilters'
 import { T } from '../tokens'
 import { fmtNum, fmtPct, fmtDate } from '../lib/format'
+import { exitLabel } from '../lib/legibility'
 import { api, unless501, NOT_AVAILABLE, type MetricsFilters, type NotAvailableValue } from '../lib/api'
 import KPICard from '../components/KPICard'
 import SectionHeader from '../components/SectionHeader'
@@ -171,7 +172,7 @@ function FailuresTab({ data }: { data: ProcessFailuresResponse }) {
                 }},
               { key: 'modal_failure_exit_code', label: 'Modal Exit', align: 'right', mono: true,
                 render: v => v != null
-                  ? <span style={{ color: T.muted, fontSize: 12 }}>exit {v as string}</span>
+                  ? <span style={{ color: T.muted, fontSize: 12 }}>{exitLabel(v as string, 'exit ')}</span>
                   : <span style={{ color: T.muted }}>—</span> },
               { key: 'modal_error_action', label: 'NF Action',
                 render: v => <ErrorActionBadge action={v as string | null} /> },
@@ -367,7 +368,7 @@ function SignaturesTab({ data }: { data: ProcessFailureSignaturesResponse }) {
                 return (
                   <th key={col} scope="col" style={{ padding: '6px 10px', textAlign: 'center', color: T.muted,
                     fontWeight: 600, borderBottom: `1px solid ${T.border}`, whiteSpace: 'nowrap' }}>
-                    <div>exit {ec}</div>
+                    <div style={{ maxWidth: 150, margin: '0 auto', whiteSpace: 'normal' }}>{exitLabel(ec!, 'exit ')}</div>
                     {action && <ErrorActionBadge action={action} />}
                   </th>
                 )
@@ -659,9 +660,7 @@ function TasksTab({ filters }: { filters: MetricsFilters }) {
                             <span style={{ color: row.attempt > 1 ? T.amber : T.muted, fontFamily: 'DM Mono, monospace' }}>{row.attempt}</span>
                           </td>
                           <td style={{ ...COL_STYLE, textAlign: 'right' }}>
-                            {row.exit_code == null || row.exit_code === ''
-                              ? <span style={{ color: T.muted }}>—</span>
-                              : <span style={{ color: row.exit_code !== '0' ? T.red : T.muted, fontFamily: 'DM Mono, monospace' }}>{row.exit_code}</span>}
+                            <span style={{ color: row.exit_code && row.exit_code !== '0' ? T.red : T.muted, fontFamily: 'DM Mono, monospace' }}>{exitLabel(row.exit_code)}</span>
                           </td>
                           <td style={COL_STYLE}><ErrorActionBadge action={row.error_action} /></td>
                           <td style={COL_STYLE}><span style={{ fontFamily: 'DM Mono, monospace', fontSize: 11, color: T.muted }}>{row.sample_id ?? '—'}</span></td>

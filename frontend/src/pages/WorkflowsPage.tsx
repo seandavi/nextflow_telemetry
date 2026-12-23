@@ -226,7 +226,7 @@ export default function WorkflowsPage({ pollInterval = 30_000 }: { pollInterval?
   const [summaries, setSummaries] = useState<Record<number, WorkflowJobSummary>>({})
   const [showForm, setShowForm]   = useState(false)
   const [editWf, setEditWf]       = useState<WorkflowResponse | null>(null)
-  const [statusFilter, setStatusFilter] = useState<WfStatus | ''>('')
+  const [statusFilter, setStatusFilter] = useState<WfStatus | ''>('active')
   const { tick, refresh, lastUpdated } = usePoll(pollInterval)
   const isAdmin = useRole('admin')
 
@@ -295,6 +295,9 @@ export default function WorkflowsPage({ pollInterval = 30_000 }: { pollInterval?
       </div>
 
       <div style={{ display: 'flex', flexDirection: 'column', gap: 12 }}>
+        {workflows.length > 0 && filtered.length === 0 && (
+          <div style={{ fontSize: 13, color: T.muted }}>No {statusFilter} workflows.</div>
+        )}
         {filtered.map(wf => (
           <WorkflowCard key={wf.id} wf={wf}
             summary={summaries[wf.id]}

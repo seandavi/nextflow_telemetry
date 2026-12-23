@@ -103,7 +103,8 @@ Built on B's corrected semantics. From the UI eval (#116–#122) + older UI issu
 - **#120** failure-triage drill-down: failed task → its log (`task_hash` exists,
   `<TaskLogViewer>` already built — wire it up).
 - **#121** legibility (human run-name labels, explain `ENDED-NO-LOG` / `exit
-  2147483647`, default Workflows to active).
+  2147483647`, default Workflows to active). _DONE; run labels are workflow · version ·
+  short suffix, because runs do not record their cohorts._
 - **#122** accessibility (no headings on any page, muted-text contrast, aria, focus).
 - Older, still-valid: **#13/#14** metrics filters (time/workflow), **#15/#16** live
   running-samples view, **#17** per-host throughput, **#40** infra/daemon-fleet page

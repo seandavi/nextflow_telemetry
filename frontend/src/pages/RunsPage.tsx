@@ -3,6 +3,7 @@ import { T } from '../tokens'
 import { usePoll, fmtUpdated } from '../lib/usePoll'
 import { fmtNum } from '../lib/format'
 import { api } from '../lib/api'
+import { exitLabel, runLabel } from '../lib/legibility'
 import KPICard from '../components/KPICard'
 import SectionHeader from '../components/SectionHeader'
 import DataTable, { Column } from '../components/DataTable'
@@ -29,7 +30,7 @@ const CLASS_HELP: Record<string, string> = {
   'wrapper-failed': 'Driver exited non-zero — the Nextflow process itself failed.',
   'ended-no-log': 'Reached a terminal state but never uploaded .nextflow.log — driver likely hard-killed (OOM / scancel / node failure). Check sacct.',
   'stalled': 'Non-terminal but no heartbeat for >15 min — wrapper gone, run not closed.',
-  'queued': 'Submitted, waiting in the scheduler queue; the wrapper has not started yet.',
+  'queued': 'The wrapper has not started yet: the run is waiting to be submitted or for a scheduler slot.',
 }
 
 function ts(v: string | null): string {
@@ -131,7 +132,7 @@ function RunDrawer({ runName, onClose }: { runName: string; onClose: () => void 
                         <td style={{ padding: '6px 8px', fontFamily: 'DM Mono, monospace', color: T.accent }}>{task.process}</td>
                         <td style={{ padding: '6px 8px', fontFamily: 'DM Mono, monospace' }}>{task.sample_id ?? '—'}</td>
                         <td style={{ padding: '6px 8px' }}>{task.attempt}</td>
-                        <td style={{ padding: '6px 8px', fontFamily: 'DM Mono, monospace', color: T.red }}>{task.exit_code ?? '—'}</td>
+                        <td style={{ padding: '6px 8px', fontFamily: 'DM Mono, monospace', color: T.red }}>{exitLabel(task.exit_code)}</td>
                         <td style={{ padding: '6px 8px', color: T.amber }}>{task.error_action ?? '—'}</td>
                       </tr>
                     ))}
@@ -157,22 +158,15 @@ function RunDrawer({ runName, onClose }: { runName: string; onClose: () => void 
   )
 }
 
-export default function RunsPage({ pollInterval = 30_000 }: { pollInterval?: number }) {
-  const [runs, setRuns] = useState<RunListItem[]>([])
-  const [selected, setSelected] = useState<string | null>(null)
-  const { tick, refresh, lastUpdated } = usePoll(pollInterval)
-
-  useEffect(() => {
-    api.runs.list({ limit: 100 }).then(r => setRuns(r.runs)).catch(console.error)
-  }, [tick])
-
+/** The runs table, with an explanation of each listed state that needs one. */
+export function RunsTable({ runs, onSelect }: { runs: RunListItem[]; onSelect: (runName: string) => void }) {
   const columns: Column<RunListItem>[] = [
     { key: 'run_name', label: 'Run', mono: true,
-      render: (v, row) => (
-        <button type="button" onClick={() => setSelected(row.run_name)}
-          aria-label={`Show run detail for ${row.run_name}`} title={row.run_name}
+      render: (_, row) => (
+        <button type="button" onClick={() => onSelect(row.run_name)}
+          aria-label={`Show run detail for ${runLabel(row)} (${row.run_name})`} title={row.run_name}
           style={{ color: T.accent, cursor: 'pointer', textDecoration: 'underline', background: 'transparent', border: 'none', padding: 0, font: 'inherit' }}>
-          {String(v).slice(0, 20)}
+          {runLabel(row)}
         </button>
       ) },
     { key: 'workflow_id', label: 'Workflow', mono: true },
@@ -183,6 +177,34 @@ export default function RunsPage({ pollInterval = 30_000 }: { pollInterval?: num
       render: (v) => <span style={{ fontFamily: 'DM Mono, monospace' }}>{v == null ? '—' : String(v)}</span> },
     { key: 'claimed_at', label: 'Claimed', mono: true, render: (v) => ts(v as string | null) },
   ]
+  const explained = Object.entries(CLASS_HELP).filter(([state]) => runs.some(r => r.classification === state))
+
+  return (
+    <Panel>
+      {explained.length > 0 && (
+        <ul aria-label="What the states mean" style={{
+          listStyle: 'none', margin: '0 0 12px', padding: 0, display: 'flex', flexDirection: 'column', gap: 6,
+        }}>
+          {explained.map(([state, help]) => (
+            <li key={state} style={{ fontSize: 12, color: T.muted, lineHeight: 1.6 }}>
+              <Badge label={state} variant={classVariant(state)} /> {help}
+            </li>
+          ))}
+        </ul>
+      )}
+      <DataTable<RunListItem> columns={columns} rows={runs} emptyMsg="No runs yet" />
+    </Panel>
+  )
+}
+
+export default function RunsPage({ pollInterval = 30_000 }: { pollInterval?: number }) {
+  const [runs, setRuns] = useState<RunListItem[]>([])
+  const [selected, setSelected] = useState<string | null>(null)
+  const { tick, refresh, lastUpdated } = usePoll(pollInterval)
+
+  useEffect(() => {
+    api.runs.list({ limit: 100 }).then(r => setRuns(r.runs)).catch(console.error)
+  }, [tick])
 
   const counts = runs.reduce<Record<string, number>>((acc, r) => {
     acc[r.classification] = (acc[r.classification] ?? 0) + 1
@@ -212,9 +234,7 @@ export default function RunsPage({ pollInterval = 30_000 }: { pollInterval?: num
 
       {selected && <div style={{ marginBottom: 16 }}><RunDrawer runName={selected} onClose={() => setSelected(null)} /></div>}
 
-      <Panel>
-        <DataTable<RunListItem> columns={columns} rows={runs} emptyMsg="No runs yet" />
-      </Panel>
+      <RunsTable runs={runs} onSelect={setSelected} />
     </PageWrap>
   )
 }
