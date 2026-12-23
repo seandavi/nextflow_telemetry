@@ -167,9 +167,12 @@ class _CaptureBuffer:
                 evicted = self._chunks.popleft()
                 self._chars -= len(evicted)
 
-    def encoded(self) -> bytes:
+    def text(self) -> str:
         with self._lock:
-            return "".join(self._chunks).encode("utf-8", errors="replace")
+            return "".join(self._chunks)
+
+    def encoded(self) -> bytes:
+        return self.text().encode("utf-8", errors="replace")
 
     def is_empty(self) -> bool:
         with self._lock:
@@ -464,6 +467,7 @@ def main(argv: list[str] | None = None) -> int:
                 log_path=args.nextflow_log,
                 run_name=args.run_name,
                 hang_timeout=args.hang_timeout_seconds,
+                output=capture.text,
             )
             exit_code = (128 - raw_exit) if raw_exit < 0 else raw_exit
         finally:

@@ -5,15 +5,18 @@ timeout, and Nextflow waits for that queue before it exits. One POST that never
 returns blocks the exit for good, and the events behind it are lost, among them
 the MARK_COMPLETE ones that complete the jobs.
 
-Once `.nextflow.log` proves that hang, the watchdog sends the MARK_COMPLETE
-events again and then kills Nextflow, so the wrapper can close the run.
+Once a thread dump of the running JVM proves that hang, the watchdog sends the
+MARK_COMPLETE events again and then kills Nextflow, so the wrapper can close the run.
 """
 from __future__ import annotations
 
+import os
 import re
+import signal
 import subprocess
 import sys
 import time
+from collections.abc import Callable
 from datetime import datetime, timezone
 from pathlib import Path
 
@@ -23,6 +26,7 @@ HANG_TIMEOUT_SECONDS_DEFAULT = 600
 _POLL_SECONDS_MAX = 30
 _POST_TIMEOUT = 10
 _TERM_GRACE_SECONDS = 30
+_DUMP_TIMEOUT = 10
 
 # "exit: 0; error: -" matters: a failed task also logs "status: COMPLETED".
 _MARK_COMPLETE_RE = re.compile(
@@ -31,20 +35,21 @@ _MARK_COMPLETE_RE = re.compile(
 )
 
 
-def hung_at_shutdown(log_path: Path) -> dict[str, str] | None:
-    """Return {tag: process} of the successful MARK_COMPLETE tasks, or None unless
-    the main thread is where a stalled weblog leaves it.
+_DUMP_RE = re.compile(r"^Full thread dump .*?^JNI global refs", re.MULTILINE | re.DOTALL)
+_MAIN_THREAD_RE = re.compile(r'^"main" #1 .*?(?=^\s*$)', re.MULTILINE | re.DOTALL)
+_WEBLOG_WAIT = "at nextflow.weblog.WebLogObserver.onFlowComplete("
 
-    A clean shutdown logs, on [main]: all barriers passed (no task is left), the
-    thread pools closed (every file is published), the reports, "TraceFileObserver -
-    Workflow completed", and after the weblog queue drains "Closing CacheDB". So the
-    evidence is the TraceFileObserver line being the last one from [main]. It is
-    written after the publishing and the reports, which can take hours; the
-    "Workflow completed" lines of other observers are not. An aborted run doesn't
-    count, because its tasks may still be running.
+
+def finished_marks(log_path: Path) -> dict[str, str] | None:
+    """Return {tag: process} of the successful MARK_COMPLETE tasks, or None while
+    tasks may still be running.
+
+    "All barriers passed" on [main] means no task is left. An aborted run gets there
+    without finishing its tasks, so it doesn't count; an abort after the observers
+    were told the workflow completed is only someone trying to stop the hang.
     """
     marks: dict[str, str] = {}
-    barriers_passed = aborted = hung = False
+    barriers_passed = completed = False
     with log_path.open(encoding="utf-8", errors="replace") as fh:
         for line in fh:
             if m := _MARK_COMPLETE_RE.search(line):
@@ -54,15 +59,66 @@ def hung_at_shutdown(log_path: Path) -> dict[str, str] | None:
                 for tag, process in list(marks.items()):
                     if f"`{process} ({tag})`" in line:
                         del marks[tag]
-            elif not hung and ("Session aborted" in line or "Execution cancelled" in line):
-                aborted = True
-            if " [main] " in line:
+            elif not completed and ("Session aborted" in line or "Execution cancelled" in line):
+                return None
+            elif " [main] " in line:
                 barriers_passed = barriers_passed or "Session await > all barriers passed" in line
-                hung = (
-                    barriers_passed and not aborted
-                    and "TraceFileObserver - Workflow completed" in line
-                )
-    return marks if hung else None
+                completed = completed or (barriers_passed and "Observer - Workflow completed" in line)
+    return marks if barriers_passed else None
+
+
+def _writes_log(pid: int, log_path: Path) -> bool:
+    """True if process *pid* has *log_path* open.
+
+    The file may instead be left over from an earlier run (`-log`, NXF_LOG_FILE).
+    Without /proc, or when *pid* only launched the JVM, there is no proof.
+    """
+    try:
+        for fd in Path(f"/proc/{pid}/fd").iterdir():
+            try:
+                if os.path.samefile(fd, log_path):
+                    return True
+            except OSError:
+                continue
+    except OSError:
+        pass
+    return False
+
+
+def _catches_sigquit(pid: int) -> bool:
+    """A JVM answers SIGQUIT with a thread dump, but one run with -Xrs dies of it."""
+    try:
+        status = Path(f"/proc/{pid}/status").read_text()
+    except OSError:
+        return False
+    m = re.search(r"^SigCgt:\s*([0-9a-f]+)", status, re.MULTILINE)
+    return m is not None and bool(int(m[1], 16) >> (signal.SIGQUIT - 1) & 1)
+
+
+def _last_dump(output: str) -> str | None:
+    dumps = _DUMP_RE.findall(output)
+    return dumps[-1] if dumps else None
+
+
+def _waits_for_weblog(proc: subprocess.Popen, output: Callable[[], str]) -> bool:
+    """Ask the JVM for a thread dump: is its main thread waiting for the weblog queue?
+
+    Nextflow gets there after the last task ended and every file was published. The
+    log can't tell: it looks the same while an observer writes the trace or a report.
+    SIGQUIT works with a plain JRE, unlike jstack; the dump comes in on stdout.
+    """
+    if not _catches_sigquit(proc.pid):
+        return False
+    previous = _last_dump(output())
+    proc.send_signal(signal.SIGQUIT)
+    deadline = time.monotonic() + _DUMP_TIMEOUT
+    while time.monotonic() < deadline:
+        time.sleep(0.1)
+        dump = _last_dump(output())
+        if dump is not None and dump != previous:  # its timings differ every time
+            main_thread = _MAIN_THREAD_RE.search(dump)
+            return main_thread is not None and _WEBLOG_WAIT in main_thread[0]
+    return False
 
 
 def _weblog_url(nextflow_cmd: list[str]) -> str | None:
@@ -113,11 +169,13 @@ def wait(
     log_path: Path,
     run_name: str,
     hang_timeout: float,
+    output: Callable[[], str],
 ) -> int:
     """`proc.wait()`, but end *proc* once it is hung at shutdown.
 
-    Acts only when the log hasn't changed for *hang_timeout* seconds and
-    `hung_at_shutdown` agrees. A weblog queue that is slow but moving logs every
+    Acts only when the log hasn't changed for *hang_timeout* seconds, *proc* is the
+    one writing it, its tasks are finished and its main thread waits for the weblog
+    queue. *output* returns what *proc* has printed so far. A weblog queue that is slow but moving logs every
     response, so it keeps the log changing. Nextflow is killed only after every
     MARK_COMPLETE was accepted: closing the run first would send those jobs back to
     be run again. If the server can't be reached it is left running, and the replay
@@ -142,8 +200,12 @@ def wait(
             continue
         idle_since = time.monotonic()
         try:
-            marks = hung_at_shutdown(log_path)
-            if marks is None or not _replay(url, run_name, marks):
+            if not _writes_log(proc.pid, log_path):
+                continue
+            marks = finished_marks(log_path)
+            if marks is None or not _waits_for_weblog(proc, output):
+                continue
+            if not _replay(url, run_name, marks):
                 continue
         except Exception as e:  # the watchdog must never fail the run
             _say(f"shutdown watchdog error: {e}")
