@@ -10,6 +10,7 @@ import Input from '../components/Input'
 import DataTable from '../components/DataTable'
 import Panel from '../components/Panel'
 import PageWrap from '../components/PageWrap'
+import RefreshButton from '../components/RefreshButton'
 import type { SampleResponse } from '../types'
 
 const PAGE_SIZE = 50
@@ -33,12 +34,12 @@ function SampleFormModal({
       position: 'fixed', inset: 0, background: 'rgba(0,0,0,0.72)',
       display: 'flex', alignItems: 'center', justifyContent: 'center', zIndex: 1000,
     }} onClick={onClose}>
-      <div style={{
+      <div role="dialog" aria-modal="true" aria-labelledby="sample-form-title" style={{
         background: T.surface, border: `1px solid ${T.borderHi}`,
         borderRadius: 10, padding: 28, width: 440,
         display: 'flex', flexDirection: 'column', gap: 16,
       }} onClick={e => e.stopPropagation()}>
-        <div style={{ fontSize: 16, fontWeight: 700, color: T.text }}>Register Sample</div>
+        <h2 id="sample-form-title" style={{ fontSize: 16, fontWeight: 700, color: T.text }}>Register Sample</h2>
         <Input label="Sample ID" value={sampleId} onChange={setSampleId} placeholder="SRR1234567" mono />
         <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 12 }}>
           <Input label="Collection (optional)" value={collection} onChange={setCollection} placeholder="IBD-PRISM" />
@@ -120,7 +121,7 @@ export default function SamplesPage({ pollInterval = 30_000 }: { pollInterval?: 
     <PageWrap>
       <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'flex-start' }}>
         <div>
-          <div style={{ fontSize: 20, fontWeight: 700, color: T.text }}>Sample Catalog</div>
+          <h1 style={{ fontSize: 20, fontWeight: 700, color: T.text }}>Sample Catalog</h1>
           <div style={{ fontSize: 13, color: T.muted, marginTop: 4 }}>
             <span style={{ color: T.text, fontFamily: 'DM Mono, monospace', fontWeight: 600 }}>
               {facets.total.toLocaleString()}
@@ -129,14 +130,14 @@ export default function SamplesPage({ pollInterval = 30_000 }: { pollInterval?: 
         </div>
         <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
           {lastUpdated && <span style={{ fontSize: 11, color: T.muted }}>{fmtUpdated(lastUpdated)}</span>}
-          <button onClick={refresh} style={{ background: T.elevated, border: `1px solid ${T.border}`, color: T.muted, fontSize: 11, cursor: 'pointer', borderRadius: 4, padding: '3px 8px' }}>↻</button>
+          <RefreshButton onClick={refresh} />
           {isAdmin && <Btn onClick={() => setShowForm(true)}>+ Register Sample</Btn>}
         </div>
       </div>
 
       <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fill, minmax(150px, 1fr))', gap: 10 }}>
         {facets.collections.map(({ collection: c, count }) => (
-          <button key={c} onClick={() => handleCollection(c)} style={{
+          <button key={c} type="button" aria-pressed={collection === c} onClick={() => handleCollection(c)} style={{
             background: collection === c ? T.accentDim : T.surface,
             border: `1px solid ${collection === c ? T.accent : T.border}`,
             borderRadius: 6, padding: '10px 14px', cursor: 'pointer',

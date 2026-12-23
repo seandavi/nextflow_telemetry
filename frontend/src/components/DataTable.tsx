@@ -26,7 +26,7 @@ export default function DataTable<Row extends object>({
         <thead>
           <tr>
             {columns.map((c, i) => (
-              <th key={i} style={{
+              <th key={i} scope="col" style={{
                 padding: '8px 14px', textAlign: c.align ?? 'left',
                 color: T.muted, fontWeight: 600, fontSize: 11,
                 letterSpacing: '0.05em', textTransform: 'uppercase',
