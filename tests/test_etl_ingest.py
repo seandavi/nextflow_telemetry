@@ -261,6 +261,39 @@ def test_cli_exits_nonzero_after_every_registration(monkeypatch, capsys, command
     cli.main([command])
 
 
+def test_failures_filling_the_tick_limit_do_not_starve_others(storage, con, monkeypatch):
+    """Samples that stay pending must not take every tick's whole window."""
+    r2, _ = storage
+    keys = ["RS.a-bad", "RS.b-bad", "RS.c-good", "RS.d-good"]
+    for k in keys:
+        publish(r2, H39, k, manifest_230("humann3.9", "mpa4.1.1_vJun23"), H39_FILES)
+    lost = "full_data/kraken/bracken.genus.txt.gz"
+    for k in keys[:2]:
+        (r2 / "cmgd_humann3.9" / "2.3.0" / k / lost).unlink()
+
+    class Con:  # the command closes its connection; keep the fixture's open
+        execute = con.execute
+
+        def close(self):
+            pass
+
+    monkeypatch.setattr(lake, "connect", Con)
+    monkeypatch.setattr(cli, "_registrations", lambda a: [H39])
+    monkeypatch.setattr(cli, "_pending",
+                        lambda reg, ingested: engine.pending([job(k, None) for k in keys], ingested))
+    tick = ["tick", "--threshold", "1", "--limit", "2"]
+    with pytest.raises(SystemExit, match="2 sample"):
+        cli.main(tick)
+    assert lake.ingested_keys(con, "cmgd_humann3.9", "2.3.0") == set()
+    cli.main(tick)
+    assert lake.ingested_keys(con, "cmgd_humann3.9", "2.3.0") == set(keys[2:])
+
+    # The failed ones get their turn again, also when the rotation has to wrap.
+    windows = [[j.sample_key for j in engine.next_window(
+        con, H39, [job(k, None) for k in ("RS.a-bad", "RS.b-bad", "RS.e-bad")], 2)] for _ in range(2)]
+    assert windows == [["RS.e-bad", "RS.a-bad"], ["RS.b-bad", "RS.e-bad"]]
+
+
 def test_batches_are_ops_runs_with_attributed_snapshots(storage, con):
     r2, _ = storage
     keys = [f"RS.batch{i}" for i in range(5)]

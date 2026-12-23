@@ -100,7 +100,8 @@ def cmd_tick(a) -> None:
             print(f"{_label(reg)}: backlog {len(todo)} < {a.threshold} "
                   f"(oldest {age} < {a.max_age_hours}h) — skipping")
             return 0
-        summary = engine.process(con, reg, todo[: a.limit], a.batch_size)
+        summary = engine.process(con, reg, engine.next_window(con, reg, todo, a.limit),
+                                 a.batch_size)
         print(f"{_label(reg)}: {json.dumps(summary)}")
         return summary["failed"]
     _each(a, run)

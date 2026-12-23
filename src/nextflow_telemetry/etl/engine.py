@@ -31,6 +31,28 @@ def pending(jobs: list[CompletedJob], ingested: set[str]) -> list[CompletedJob]:
                   key=lambda j: j.completed_at or "")
 
 
+def next_window(con: duckdb.DuckDBPyConnection, reg: Registration, todo: list[CompletedJob],
+                limit: int) -> list[CompletedJob]:
+    """The ``limit`` pending jobs a tick attempts. When the backlog doesn't fit, each
+    tick continues where the previous one stopped and wraps around, so samples that
+    keep failing can't keep the others from their turn. The cursor (an ops watermark
+    of its own) moves before the attempt, so an aborted tick moves on too."""
+    if len(todo) <= limit:
+        return todo
+
+    def position(j: CompletedJob) -> list[str]:
+        return [j.completed_at or "", j.sample_key]
+
+    todo = sorted(todo, key=position)
+    name = f"{reg.workflow_id}/{reg.version}/tick"
+    cursor = ops.get_watermark(con, lake.SOURCE.name, name)
+    start = next((i for i, j in enumerate(todo) if cursor and position(j) > cursor["after"]), 0)
+    window = (todo[start:] + todo[:start])[:limit]
+    if window:
+        ops.set_watermark(con, lake.SOURCE.name, name, {"after": position(window[-1])})
+    return window
+
+
 def _collect(reg: Registration, job: CompletedJob,
              profile: str) -> tuple[dict[str, list[dict]], set[str]] | None:
     """Fetch and parse one sample's outputs: (rows by table, the pipeline's skip_*
