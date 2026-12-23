@@ -9,6 +9,8 @@ import json
 import tarfile
 from datetime import date
 
+import pytest
+
 from nextflow_telemetry.etl import deliver, parsers, source
 from nextflow_telemetry.etl.v2 import Registration
 
@@ -148,6 +150,19 @@ def test_parse_baqlava_profile_keeps_vgb_totals():
         {"vgb": "VGB_1", "abundance": 62.5775156082, "reference_species": "Canhaevirus hiberniae"},
         {"vgb": "VGB_100062", "abundance": 26.4528426797, "reference_species": "VGB_100062"},
         {"vgb": "VGB_1593", "abundance": 43.5, "reference_species": "VGB_1593"}]
+
+
+def test_build_fails_on_an_unreadable_output(tmp_path, monkeypatch):
+    """A deliverable must not silently lose a sample to a storage error (#327)."""
+    def fetch(prefix, sub):
+        if sub == "manifest.json":
+            return _manifest(prefix.rsplit("/", 1)[1], "c1")
+        raise source.StorageError("403 Forbidden")
+
+    monkeypatch.setattr(source, "locate", lambda w, v, k: f"r2:x/{k}")
+    monkeypatch.setattr(source, "fetch", fetch)
+    with pytest.raises(source.StorageError, match="403"):
+        deliver.build(REG, ITEMS, ["S1", "S2"], "t", tmp_path, today=TODAY)
 
 
 def test_build_writes_only_present_outputs(tmp_path, monkeypatch):

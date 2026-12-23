@@ -9,6 +9,11 @@ when ``branched`` is True, or to the sample root otherwise. ``tags`` are columns
 the engine sets on every row of the spec (they override the common columns).
 An ``indexed`` spec isn't loaded: the object gets one index row (key, size,
 sha256, parsed row count) instead, which is how HUMAnN gene families are handled (#228).
+
+Every output is required: a published sample without one isn't ingested. The only
+exception is a step the pipeline was told to skip: ``skip_param`` names the pipeline
+parameter that turns the spec's step off, and ``SKIP_RAREFIED`` turns off the
+rarefied branch.
 """
 from __future__ import annotations
 
@@ -26,6 +31,7 @@ class OutputSpec:
     tags: dict = field(default_factory=dict)
     branched: bool = True
     indexed: bool = False
+    skip_param: str | None = None
 
 
 # Outputs every registration so far publishes: the main MetaPhlAn pass, bracken,
@@ -39,15 +45,15 @@ CORE: list[OutputSpec] = [
     ),
     OutputSpec(
         "kraken/bracken.species.txt.gz",
-        "taxonomic_profile_bracken", parsers.parse_bracken,
+        "taxonomic_profile_bracken", parsers.parse_bracken, skip_param="skip_kraken",
     ),
     OutputSpec(
         "kraken/bracken.genus.txt.gz",
-        "taxonomic_profile_bracken", parsers.parse_bracken,
+        "taxonomic_profile_bracken", parsers.parse_bracken, skip_param="skip_kraken",
     ),
     OutputSpec(
         "resistome/card_kma.res.gz",
-        "resistome", parsers.parse_resistome,
+        "resistome", parsers.parse_resistome, skip_param="skip_resistome",
     ),
     OutputSpec(
         "manifest.json", "qc_metrics", parsers.parse_qc, branched=False,
@@ -75,16 +81,18 @@ def humann(bundle: str, metaphlan_profile: str, genefamilies: str, pathabundance
     tags = {"data_type": "full_data", "humann_bundle": bundle}
     specs = [
         OutputSpec(f"{d}/metaphlan/metaphlan_rel_ab_w_read_stats.tsv", "taxonomic_profile_metaphlan",
-                   parsers.parse_metaphlan_profile, branched=False,
+                   parsers.parse_metaphlan_profile, branched=False, skip_param="skip_humann",
                    tags={**tags, "metaphlan_profile": metaphlan_profile}),
         OutputSpec(f"{d}/{genefamilies}", "humann_genefamilies_files",
-                   parsers.parse_humann_genefamilies, branched=False, tags=tags, indexed=True),
+                   parsers.parse_humann_genefamilies, branched=False, tags=tags, indexed=True,
+                   skip_param="skip_humann"),
         OutputSpec(f"{d}/{pathabundance}", "humann_pathabundance", parsers.parse_humann_pathabundance,
-                   branched=False, tags=tags),
+                   branched=False, tags=tags, skip_param="skip_humann"),
     ]
     if pathcoverage:
         specs.append(OutputSpec(f"{d}/{pathcoverage}", "humann_pathcoverage",
-                                parsers.parse_humann_pathcoverage, branched=False, tags=tags))
+                                parsers.parse_humann_pathcoverage, branched=False, tags=tags,
+                                skip_param="skip_humann"))
     return specs
 
 
@@ -107,6 +115,9 @@ SPECS: dict[tuple[str, str], list[OutputSpec]] = {
 }
 
 BRANCHES = ("full_data", "rarefied_data")
+# With this parameter set the pipeline runs only the full-depth branch, and
+# publishes it at the sample root instead of under full_data/.
+SKIP_RAREFIED = "skip_rarefied"
 
 # The main MetaPhlAn pass's profile when a registration doesn't set
 # `metaphlan_profile` (pipeline default since 2.3.0; 2.2.x ran the same

@@ -5,6 +5,8 @@ variation lives entirely in the spec registry.
 from __future__ import annotations
 
 import hashlib
+import json
+import logging
 import time
 from collections import defaultdict
 from concurrent.futures import ThreadPoolExecutor, as_completed
@@ -14,8 +16,10 @@ from cdsci.lake import ops  # type: ignore[import-untyped]
 
 from . import lake, source
 from .parsers import parse_qc
-from .specs import BRANCHES, DEFAULT_METAPHLAN_PROFILE, SPECS
+from .specs import BRANCHES, DEFAULT_METAPHLAN_PROFILE, SKIP_RAREFIED, SPECS
 from .v2 import CompletedJob, Registration
+
+logger = logging.getLogger(__name__)
 
 BATCH_SIZE = 500  # samples per lake write: ~one file per table per batch
 FETCH_WORKERS = 8  # samples fetched + parsed concurrently
@@ -27,12 +31,58 @@ def pending(jobs: list[CompletedJob], ingested: set[str]) -> list[CompletedJob]:
                   key=lambda j: j.completed_at or "")
 
 
-def _collect(reg: Registration, job: CompletedJob, profile: str) -> dict[str, list[dict]] | None:
-    """Fetch and parse one sample's outputs, rows by table; None if unpublished."""
+def next_window(con: duckdb.DuckDBPyConnection, reg: Registration, todo: list[CompletedJob],
+                limit: int) -> list[CompletedJob]:
+    """The ``limit`` pending jobs a tick attempts. When the backlog doesn't fit, each
+    tick continues where the previous one stopped and wraps around, so samples that
+    keep failing can't keep the others from their turn. A rotation ends at the newest
+    job present when it began (``until``): later arrivals wait for the next one, so
+    they can't put off the wrap. The cursor (an ops watermark of its own) moves
+    before the attempt, so an aborted tick moves on too."""
+    if len(todo) <= limit:
+        return todo
+
+    def position(j: CompletedJob) -> list[str]:
+        return [j.completed_at or "", j.sample_key]
+
+    todo = sorted(todo, key=position)
+    name = f"{reg.workflow_id}/{reg.version}/tick"
+    cursor = ops.get_watermark(con, lake.SOURCE.name, name)
+
+    def in_rotation(j: CompletedJob) -> bool:
+        return bool(cursor) and cursor["after"] < position(j) <= cursor["until"]
+
+    rest = [j for j in todo if in_rotation(j)]
+    until = cursor["until"] if cursor and len(rest) >= limit else position(todo[-1])
+    window = (rest + [j for j in todo if not in_rotation(j)])[:limit]
+    if window:
+        ops.set_watermark(con, lake.SOURCE.name, name,
+                          {"after": position(window[-1]), "until": until})
+    return window
+
+
+def _collect(reg: Registration, job: CompletedJob,
+             profile: str) -> tuple[dict[str, list[dict]], set[str]] | None:
+    """Fetch and parse one sample's outputs: (rows by table, the pipeline's skip_*
+    parameters that explain outputs not fetched); None if unpublished. Raises
+    StorageError unless every output that wasn't skipped was read."""
     prefix = source.locate(reg.workflow_id, reg.version, job.sample_key)
-    manifest = source.fetch(prefix, "manifest.json") if prefix else None
-    if prefix is None or manifest is None:
+    if prefix is None:
         return None
+    manifest = source.require(prefix, "manifest.json")
+    # The manifest records skip_humann and skip_rarefied; skip_kraken and
+    # skip_resistome are only in the registration's params.
+    params = {**reg.params, **(json.loads(manifest).get("parameters") or {})}
+    skipped: set[str] = set()
+
+    def skips(param: str | None) -> bool:
+        if param is None or params.get(param) is not True:
+            return False
+        skipped.add(param)
+        return True
+
+    branch_dirs = [(prefix, {"data_type": "full_data"})] if skips(SKIP_RAREFIED) \
+        else [(f"{prefix}/{b}", {"data_type": b}) for b in BRANCHES]
 
     qc_row = next(parse_qc(manifest), {})
     common = {
@@ -54,12 +104,10 @@ def _collect(reg: Registration, job: CompletedJob, profile: str) -> dict[str, li
             # The manifest's own profile/bundle win over the registration's.
             rows_by_table["qc_metrics"].append({**common, **qc_row})
             continue
-        branches = [(f"{prefix}/{b}", {"data_type": b}) for b in BRANCHES] if spec.branched \
-            else [(prefix, {})]
-        for p, branch in branches:
-            data = source.fetch(p, spec.subpath)
-            if not data:
-                continue
+        if skips(spec.skip_param):
+            continue
+        for p, branch in branch_dirs if spec.branched else [(prefix, {})]:
+            data = source.require(p, spec.subpath)
             if spec.indexed:  # the object's index row, not its contents
                 tags = {**common, **branch, **spec.tags}
                 rows_by_table[spec.table].append({
@@ -70,22 +118,25 @@ def _collect(reg: Registration, job: CompletedJob, profile: str) -> dict[str, li
             else:
                 rows_by_table[spec.table].extend(
                     {**common, **branch, **spec.tags, **r} for r in spec.parser(data))
-    return rows_by_table
+    return rows_by_table, skipped
 
 
 def process(con: duckdb.DuckDBPyConnection, reg: Registration, jobs: list[CompletedJob],
             batch_size: int = BATCH_SIZE) -> dict:
     """Ingest ``jobs`` in batches of ``batch_size`` samples. Each batch is one
     ``ops.run`` (one ledger row) and one attributed lake snapshot; the
-    registration's watermark records progress after each batch."""
+    registration's watermark records progress after each batch. A sample with an
+    unreadable or missing output is logged, counted as ``failed`` and left out of
+    the batch entirely, so it stays pending and the next run retries it."""
     if (reg.workflow_id, reg.version) not in SPECS:
         raise ValueError(f"no OutputSpec registered for {reg.workflow_id} {reg.version}")
     profile = reg.params.get("metaphlan_profile", DEFAULT_METAPHLAN_PROFILE)
     label = f"{reg.workflow_id}/{reg.version}"
     ingested = lake.ingested_keys(con, reg.workflow_id, reg.version)
 
-    summary: dict = {"ingested": 0, "skipped_unpublished": 0, "tables": defaultdict(int),
-                     "runs": []}
+    summary: dict = {"ingested": 0, "skipped_unpublished": 0, "failed": 0,
+                     "skipped_outputs": defaultdict(int),  # samples per skip_* parameter
+                     "tables": defaultdict(int), "runs": []}
     start = time.monotonic()
     for i in range(0, len(jobs), batch_size):
         lake.drop_stage(con)
@@ -97,13 +148,22 @@ def process(con: duckdb.DuckDBPyConnection, reg: Registration, jobs: list[Comple
         with ThreadPoolExecutor(FETCH_WORKERS) as pool:
             futures = {pool.submit(_collect, reg, j, profile): j for j in batch}
             for fut in as_completed(futures):
-                j, rows_by_table = futures[fut], fut.result()
-                if rows_by_table is None:
+                j = futures[fut]
+                try:
+                    collected = fut.result()
+                except source.StorageError as e:
+                    logger.warning("%s %s: not ingested: %s", label, j.sample_key, e)
+                    summary["failed"] += 1
                     continue
+                if collected is None:
+                    summary["skipped_unpublished"] += 1
+                    continue
+                rows_by_table, skipped = collected
+                for param in skipped:
+                    summary["skipped_outputs"][param] += 1
                 for table, rows in rows_by_table.items():
                     lake.stage(con, table, rows)
                 staged.append(j)
-        summary["skipped_unpublished"] += len(batch) - len(staged)
         if not staged:
             continue
         keys = [j.sample_key for j in staged]
@@ -123,6 +183,7 @@ def process(con: duckdb.DuckDBPyConnection, reg: Registration, jobs: list[Comple
             summary["tables"][t] += n
 
     summary["tables"] = dict(summary["tables"])
+    summary["skipped_outputs"] = dict(summary["skipped_outputs"])
     summary["seconds"] = round(time.monotonic() - start, 1)
     summary["rows_per_s"] = round(sum(summary["tables"].values()) / max(summary["seconds"], 0.1))
     return summary
