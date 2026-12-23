@@ -503,15 +503,19 @@ export const BulkSampleRow = RegisterSampleRequest.extend({
 });
 
 export const SubmissionRequest = z.object({
-  accession: z.string().min(1).describe("Study or BioProject accession (PRJ…, SRP…, ERP…, DRP…)"),
+  accession: z.string().describe("Study or BioProject accession (PRJ…, SRP…, ERP…, DRP…)"),
   method: z.literal("ena_accession").default("ena_accession"),
   dry_run: z.boolean().default(false).describe("Preview only: counts, no writes, empty submission_id"),
 });
 
-export const RequeueDeadLetterRequest = z.object({
-  workflow_pk: z.number().int().nullish(),
+/** An id Postgres can take as `int`. A larger one would fail the query (500) instead of the request (422). */
+export const Int4 = z.number().int().min(-2147483648).max(2147483647);
+
+/** Strict: `{}` requeues everything, so a misspelled filter must not be dropped. */
+export const RequeueDeadLetterRequest = z.strictObject({
+  workflow_pk: Int4.nullish(),
   collection: z.string().nullish(),
-  job_ids: z.array(z.number().int()).nullish(),
+  job_ids: z.array(Int4).nullish(),
 });
 
 export const BulkRegistered = z.object({

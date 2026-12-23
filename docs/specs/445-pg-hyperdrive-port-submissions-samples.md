@@ -118,9 +118,11 @@ Checked while writing this spec, in throwaway files that were deleted afterwards
    || null`. Python created a collection named `""`.
 5. **A malformed requeue body is a 422, never "requeue everything".** An empty body, or JSON
    `null`, means no filters, as in Python. Anything else must parse and match the filter
-   shape. The Worker's shared `json(c)` helper turns bad JSON into `{}`. For this route that
-   would requeue every dead letter, so the route doesn't use it.
+   shape, and an unknown key (`{"job_id": [5]}`) is a 422 too (#452). The Worker's shared
+   `json(c)` helper turns bad JSON into `{}`. For this route that would requeue every dead
+   letter, so the route doesn't use it.
 6. **The ENA retry doesn't sleep after its last attempt.** Python slept 40 s and then raised.
+7. **`dry_run` must be a JSON boolean.** Pydantic also takes `"true"` or `1`; the Worker answers 422.
 
 ## Design
 
@@ -498,14 +500,14 @@ export const BulkSampleRow = RegisterSampleRequest.extend({
   ncbi_accession: z.string().min(1).refine((v) => normalizeRuns(v) !== "", "no accessions given"),
 });
 export const SubmissionRequest = z.object({
-  accession: z.string().min(1).describe("Study or BioProject accession (PRJ…, SRP…, ERP…, DRP…)"),
+  accession: z.string().describe("Study or BioProject accession (PRJ…, SRP…, ERP…, DRP…)"),
   method: z.literal("ena_accession").default("ena_accession"),
   dry_run: z.boolean().default(false).describe("Preview only: counts, no writes, empty submission_id"),
 });
-export const RequeueDeadLetterRequest = z.object({
-  workflow_pk: z.number().int().nullish(),
+export const RequeueDeadLetterRequest = z.strictObject({ // Int4: z.number().int() within int4 (#452)
+  workflow_pk: Int4.nullish(),
   collection: z.string().nullish(),
-  job_ids: z.array(z.number().int()).nullish(),
+  job_ids: z.array(Int4).nullish(),
 });
 ```
 

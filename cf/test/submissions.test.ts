@@ -62,6 +62,13 @@ describe("submissions", () => {
     expect(row).toMatchObject({ status: "failed", samples_found: null, source: null });
   });
 
+  it("answers an empty accession with 400 and a failed row, as v1 does", async () => {
+    const spy = ena(ROWS);
+    expect((await submit({ accession: "" })).status).toBe(400);
+    expect(spy).not.toHaveBeenCalled();
+    expect(await count("submissions", "accession = '' and status = 'failed'")).toBe(1);
+  });
+
   it("answers 502 when ENA answers 400, and records a failed row", async () => {
     ena([], 400);
     const res = await submit({ accession: "PRJNA2" });
@@ -78,13 +85,15 @@ describe("submissions", () => {
   });
 
   it("fails the whole submission on a readset conflict, but a dry run only warns", async () => {
-    await workerCall("POST", "/api/samples", { sample_id: "pre", ncbi_accession: "SRR1" });
+    // Runs no earlier test registered, so the conflict can only come from `pre`.
+    expect((await workerCall("POST", "/api/samples", { sample_id: "pre", ncbi_accession: "SRR60" })).status).toBe(201);
     const before = await count("samples");
-    ena(ROWS.map((r) => ({ ...r, secondary_sample_accession: "SRS1" })));
+    ena(["SRR60", "SRR61"].map((run_accession) => ({ ...ROWS[0], run_accession, secondary_sample_accession: "SRS60" })));
     const dry = (await (await submit({ accession: "PRJNA9", dry_run: true })).json()) as any;
-    expect(dry.warnings.join(" ")).toContain("already belong to another readset");
+    expect(dry.warnings.join(" ")).toContain("1 run(s) already belong to another readset (SRR60)");
     const res = await submit({ accession: "PRJNA9" });
     expect(res.status).toBe(409);
+    expect(((await res.json()) as any).detail).toBe("runs already belong to another readset: SRR60");
     expect(await count("samples")).toBe(before);
     expect(await count("submissions", "accession = 'PRJNA9' and status = 'failed'")).toBe(1);
   });

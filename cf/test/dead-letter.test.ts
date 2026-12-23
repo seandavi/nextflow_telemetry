@@ -47,6 +47,8 @@ describe("dead-letter admin", () => {
     expect(await total("resolved=false")).toBe(2);
     expect((await get("/api/admin/dead-letter?resolved=maybe")).status).toBe(422);
     expect((await get("/api/admin/dead-letter?workflow_pk=x")).status).toBe(422);
+    expect((await get("/api/admin/dead-letter?workflow_pk=2147483648")).status).toBe(422);
+    expect(await total("workflow_pk=2147483647")).toBe(0);
   });
 
   it("rejects a malformed body with 422 and changes nothing", async () => {
@@ -57,6 +59,20 @@ describe("dead-letter admin", () => {
       body: "{not json",
     });
     expect(raw.status).toBe(422);
+    expect(await total("resolved=false")).toBe(2);
+  });
+
+  it("rejects an unknown key with 422 instead of requeueing everything", async () => {
+    for (const body of [{ job_id: [a.job] }, { workflow: a.pk }, { job_ids: [a.job], colection: "dla" }]) {
+      expect((await requeue(body)).status).toBe(422);
+    }
+    expect(await total("resolved=false")).toBe(2);
+  });
+
+  it("rejects ids outside int4 with 422", async () => {
+    for (const body of [{ workflow_pk: 2147483648 }, { job_ids: [a.job, 2147483648] }, { job_ids: [-2147483649] }]) {
+      expect((await requeue(body)).status).toBe(422);
+    }
     expect(await total("resolved=false")).toBe(2);
   });
 
@@ -72,8 +88,11 @@ describe("dead-letter admin", () => {
   });
 
   it("requeues everything left when sent no body at all", async () => {
+    const c = await deadLetter("dlc", "SRR300003");
+    expect(await total("resolved=false")).toBe(1);
     const res = await SELF.fetch("https://x/api/admin/requeue-dead-letter", { method: "POST", headers: { authorization: `Bearer ${TOKEN}` } });
     expect(res.status).toBe(200);
-    expect(await res.json()).toEqual({ requeued: 0 });
+    expect(await res.json()).toEqual({ requeued: 1 });
+    expect(await total(`resolved=true&workflow_pk=${c.pk}`)).toBe(1);
   });
 });
