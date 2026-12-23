@@ -118,8 +118,8 @@ def test_task_counts_and_failed_tasks(api: httpx.Client, edge: httpx.Client, ns:
     batch = start_run(api, edge, name)
     run, tag = batch["run_name"], batch["jobs"][0]["sample_id"]
     trace = {"tag": tag, "process": "cmgd:kneaddata", "hash": "ab/cdef12"}
-    weblog(edge, run, "process_completed", trace={**trace, "status": "FAILED", "exit": 137, "attempt": 1, "error_action": "RETRY"})
-    weblog(edge, run, "process_completed", trace={**trace, "status": "COMPLETED", "exit": 0, "attempt": 2})
+    weblog(edge, run, "process_completed", trace={**trace, "task_id": 1, "status": "FAILED", "exit": 137, "attempt": 1, "error_action": "RETRY"})
+    weblog(edge, run, "process_completed", trace={**trace, "task_id": 2, "status": "COMPLETED", "exit": 0, "attempt": 2})
 
     def counted() -> None:
         detail = run_detail(api, run)

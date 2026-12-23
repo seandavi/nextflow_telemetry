@@ -10,7 +10,13 @@ export default defineWorkersConfig({
         isolatedStorage: false,
         wrangler: { configPath: "./wrangler.jsonc" },
         // The lifecycle suite resets between narratives; production has it off.
-        miniflare: { bindings: { ALLOW_RESET: "true" } },
+        miniflare: {
+          bindings: { ALLOW_RESET: "true", API_TOKEN: "test-token" },
+          // `just worker-db`; CI points this at its service container the same way.
+          hyperdrives: {
+            HYPERDRIVE: process.env.CF_TEST_DATABASE_URL ?? "postgresql://postgres:postgres@127.0.0.1:55433/nf_cf_test",
+          },
+        },
       },
     },
   },

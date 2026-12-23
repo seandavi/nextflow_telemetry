@@ -15,7 +15,11 @@ def _needs_token(target: Target) -> None:
 def test_writes_need_bearer(anon: httpx.Client) -> None:
     calls = [
         ("POST", "admin/reconcile-jobs"),
+        ("POST", "admin/job-priority"),
         ("POST", "samples"),
+        ("POST", "samples/bulk"),
+        ("POST", "submissions"),
+        ("POST", "admin/requeue-dead-letter"),
         ("POST", "workflows"),
         ("PATCH", "workflows/1/status"),
         ("PUT", "daemons/heartbeat"),

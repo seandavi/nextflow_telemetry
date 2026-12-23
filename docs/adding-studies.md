@@ -81,8 +81,8 @@ The `add-study` GitHub workflow needs two repository settings:
 
 | Kind | Name | Value |
 |------|------|-------|
-| Variable | `NF_TELEMETRY_URL` | API base URL, e.g. `https://nf-telemetry.cancerdatasci.org/api` |
-| Secret | `NF_OPERATOR_TOKEN` | mirror of GCP SM secret `cmgd-api-operator-token` |
+| Variable | `NF_TELEMETRY_URL` | `https://nf-telemetry.seandavi.workers.dev/api` |
+| Secret | `NF_OPERATOR_TOKEN` | mirror of GCP SM secret `cdsci-nf-telemetry-v2-api-token` |
 
 ## Direct API / CLI path (no GitHub)
 

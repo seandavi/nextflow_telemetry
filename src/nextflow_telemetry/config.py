@@ -1,15 +1,26 @@
 import os
 from dataclasses import dataclass
 
+from sqlalchemy.engine import make_url
+
 
 def _as_bool(value: str) -> bool:
     return value.strip().lower() in {"1", "true", "yes", "on"}
 
 def _normalize_sqlalchemy_uri(uri: str) -> str:
     # Ensure async SQLAlchemy uses asyncpg when URI is provided without explicit driver.
-    if uri.startswith("postgresql://"):
-        return uri.replace("postgresql://", "postgresql+asyncpg://", 1)
-    return uri
+    # Also translate the libpq TLS parameters PlanetScale URLs carry (ADR-0014, #442):
+    # asyncpg rejects `sslmode` as a keyword and has no `sslrootcert=system`; with
+    # ssl=verify-full it takes its CA file from PGSSLROOTCERT.
+    url = make_url(uri)
+    if url.drivername == "postgresql":
+        url = url.set(drivername="postgresql+asyncpg")
+    query = dict(url.query)
+    if "sslmode" in query:
+        query["ssl"] = query.pop("sslmode")
+    if query.get("sslrootcert") == "system":
+        del query["sslrootcert"]
+    return url.set(query=query).render_as_string(hide_password=False)
 
 
 @dataclass
@@ -23,9 +34,10 @@ class Settings:
     OAUTH_CLIENT_SECRET: str
     OAUTH_REDIRECT_URI: str
     SESSION_SECRET: str
-    # Machine auth for nf-client dispatch endpoints. When empty, require_service
-    # is permissive (logs a one-time warning) so daemons keep working during
-    # the rollout window. Flip from empty → populated to enforce.
+    # Bearer token for every control-plane write (ADR-0013 §6): dispatch,
+    # registration, workflows, daemons, admin. The event routes are exempt. Set to
+    # the v2 API token (GSM cdsci-nf-telemetry-v2-api-token). When empty,
+    # require_service is permissive (logs a one-time warning).
     DISPATCH_TOKEN: str
     # Operator/CI auth for mutating catalog endpoints (e.g. POST /submissions).
     # Separate from DISPATCH_TOKEN so operator/CI credentials and the daemon's
@@ -56,6 +68,27 @@ class Settings:
     # Bearer token for v2 writes (GSM cdsci-nf-telemetry-v2-api-token). Empty
     # disables the submission write-through to v2 POST /samples.
     V2_API_TOKEN: str
+    # Control-plane deadlines (ADR-0013 decision 4, #374). Names and units are v2's
+    # (cf/wrangler.jsonc), so CLAIM_TTL_MINUTES=0.1 means the same on both targets.
+    # The sweep and the daily retired-job archive are off until cutover (M8).
+    CLAIM_TTL_MINUTES: float
+    SUBMIT_BACKSTOP_HOURS: float
+    LIVENESS_MINUTES: float
+    DEADLINE_SWEEP_SECONDS: float
+    DEADLINE_SWEEP_ENABLED: bool
+    RETIRED_ARCHIVE_ENABLED: bool
+    # Directory (r2:// or local path) for retired versions' gzipped NDJSON jobs.
+    RETIRED_ARCHIVE_URL: str
+    # Where task logs and run logs live: r2://<bucket>, or a local directory path.
+    # No default: the service refuses to start without it, so a dev or contract
+    # run can never write into the production bucket the Worker owns.
+    BLOB_STORE_URL: str
+    # R2 → Postgres event ingester (ADR-0013 §3, #375). Off until cutover (M8).
+    # EVENT_INGEST_URL is the bucket root holding telemetry/events/ (r2://<bucket> or a
+    # local directory); required when enabled.
+    EVENT_INGEST_ENABLED: bool
+    EVENT_INGEST_SECONDS: float
+    EVENT_INGEST_URL: str
 
 settings = Settings(
     SQLALCHEMY_URI=_normalize_sqlalchemy_uri(
@@ -78,4 +111,15 @@ settings = Settings(
     R2_SECRET_ACCESS_KEY=os.environ.get("R2_SECRET_ACCESS_KEY", ""),
     V2_API_URL=os.environ.get("V2_API_URL", "https://nf-telemetry.seandavi.workers.dev/api"),
     V2_API_TOKEN=os.environ.get("V2_API_TOKEN", ""),
+    CLAIM_TTL_MINUTES=float(os.environ.get("CLAIM_TTL_MINUTES", "5")),
+    SUBMIT_BACKSTOP_HOURS=float(os.environ.get("SUBMIT_BACKSTOP_HOURS", "168")),
+    LIVENESS_MINUTES=float(os.environ.get("LIVENESS_MINUTES", "10")),
+    BLOB_STORE_URL=os.environ.get("BLOB_STORE_URL", ""),
+    DEADLINE_SWEEP_SECONDS=float(os.environ.get("DEADLINE_SWEEP_SECONDS", "30")),
+    DEADLINE_SWEEP_ENABLED=_as_bool(os.environ.get("DEADLINE_SWEEP_ENABLED", "0")),
+    RETIRED_ARCHIVE_ENABLED=_as_bool(os.environ.get("RETIRED_ARCHIVE_ENABLED", "0")),
+    RETIRED_ARCHIVE_URL=os.environ.get("RETIRED_ARCHIVE_URL", "r2://nf-telemetry/archive/jobs"),
+    EVENT_INGEST_ENABLED=_as_bool(os.environ.get("EVENT_INGEST_ENABLED", "0")),
+    EVENT_INGEST_SECONDS=float(os.environ.get("EVENT_INGEST_SECONDS", "30")),
+    EVENT_INGEST_URL=os.environ.get("EVENT_INGEST_URL", ""),
 )

@@ -1,5 +1,9 @@
 # nf_telemetry v2 — data model, object topology, and lifecycles
 
+> **Historical.** These diagrams describe the ADR-0013 Durable Object design. ADR-0014 (#443)
+> moved storage to Postgres through Hyperdrive; the Durable Objects are frozen until M10 (#380)
+> and Cron Triggers (#444) replace the alarms. `cf/README.md` describes the current Worker.
+
 Four views of `cf/`: what ControlDO stores, how the three Durable Object classes relate,
 what one run looks like end to end, and how the three timers close a run nobody reports on.
 Diagrams are Mermaid and render on GitHub. For slides, the same topology as a validated

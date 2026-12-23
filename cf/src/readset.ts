@@ -11,6 +11,11 @@
 const UNIT = /^insdc\.sra:[SED]RR\d+$/;
 const RUN = /^[SED]RR\d+$/;
 
+/** Sorted, deduplicated, ';'-joined run list: v1's canonical SRR form, so sample identity stays content-addressed. */
+export function normalizeRuns(acc: string): string {
+  return [...new Set(acc.split(/[;,\s]+/).map((s) => s.trim()).filter(Boolean))].sort().join(";");
+}
+
 /** seqcol footnote F3: base64url of the first 24 bytes of SHA-512. */
 export async function sha512t24u(text: string): Promise<string> {
   const digest = await crypto.subtle.digest("SHA-512", new TextEncoder().encode(text));

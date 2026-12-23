@@ -1,0 +1,118 @@
+name: ops
+# Operator jobs against the PlanetScale databases (ADR-0014 §8). onclappc02 can't reach
+# PlanetScale on 5432/6432, so this is the only path. Tasks:
+#   migrate           alembic -n planetscale upgrade head
+#   v2-import         load a ControlDO export (POST /admin/export) with v2_import (#446)
+#   history-backfill  load the R2 event log into task_events with history_backfill (#446)
+# The fetch steps read gs://cdsci-nf-telemetry-ops (cdsci-infra, private, 14-day object
+# lifecycle), not R2: an operator stages the files there first (#381, decided 2026-12-17):
+#   v2-import         export-<export_id>.tgz  (tar -cz of R2 exports/<export_id>/)
+#   history-backfill  events.tar              (tar of R2 telemetry/events/, keys kept)
+#
+# Requires repo secrets GCP_WORKLOAD_IDENTITY_PROVIDER and GCP_SERVICE_ACCOUNT
+# (monode apps/github_actions, SA nf-telemetry-gha: secretAccessor on the two
+# cdsci-nf-telemetry-*database-url secrets, objectViewer on the transfer bucket).
+#
+# The repo is public, so logs and inputs are public. No input carries a credential; the two
+# free strings (export_id, after_key) are validated against fixed patterns before use.
+on:
+  workflow_dispatch:
+    inputs:
+      target:
+        description: Database
+        type: choice
+        options: [staging, production]
+        default: staging
+      task:
+        description: Task
+        type: choice
+        options: [migrate, v2-import, history-backfill]
+        default: migrate
+      export_id:
+        description: "v2-import: export id from POST /admin/export (e.g. 20261201T120000000Z)"
+        type: string
+        default: ""
+      replace:
+        description: "v2-import: truncate the control-plane tables first (refused on production)"
+        type: boolean
+        default: false
+      after_key:
+        description: "history-backfill: resume after this telemetry/events/ key"
+        type: string
+        default: ""
+permissions:
+  contents: read
+  id-token: write
+concurrency:
+  group: ops-${{ inputs.target }}
+  cancel-in-progress: false
+jobs:
+  ops:
+    name: ${{ inputs.task }} (${{ inputs.target }})
+    runs-on: ubuntu-latest
+    timeout-minutes: 420
+    steps:
+      - uses: actions/checkout@v4
+      - uses: google-github-actions/auth@v3
+        with:
+          workload_identity_provider: ${{ secrets.GCP_WORKLOAD_IDENTITY_PROVIDER }}
+          service_account: ${{ secrets.GCP_SERVICE_ACCOUNT }}
+      - id: db
+        uses: google-github-actions/get-secretmanager-secrets@v3
+        with:
+          secrets: |-
+            url:cdsci-infra/${{ inputs.target == 'production' && 'cdsci-nf-telemetry-database-url' || 'cdsci-nf-telemetry-staging-database-url' }}
+      - uses: astral-sh/setup-uv@v10.3.3
+      - run: uv sync --frozen
+      - name: alembic upgrade head
+        if: inputs.task == 'migrate'
+        timeout-minutes: 15
+        env:
+          SQLALCHEMY_URI: ${{ steps.db.outputs.url }}
+          PGSSLROOTCERT: /etc/ssl/certs/ca-certificates.crt
+        run: |
+          uv run --frozen alembic -n planetscale upgrade head
+          uv run --frozen alembic -n planetscale current
+      - name: fetch export
+        # From the private GCS transfer bucket, not R2: the SA has no R2 key (#381, 2026-12-17).
+        if: inputs.task == 'v2-import'
+        timeout-minutes: 10
+        env:
+          EXPORT_ID: ${{ inputs.export_id }}
+        run: |
+          [[ "$EXPORT_ID" =~ ^[0-9]{8}T[0-9]{9}Z$ ]] || { echo "export_id must look like 20261201T120000000Z" >&2; exit 2; }
+          mkdir -p "$RUNNER_TEMP/export"
+          gcloud storage cp "gs://cdsci-nf-telemetry-ops/export-$EXPORT_ID.tgz" - | tar -xz -C "$RUNNER_TEMP/export"
+          test -f "$RUNNER_TEMP/export/manifest.json"
+      - name: v2 import
+        if: inputs.task == 'v2-import'
+        timeout-minutes: 30
+        env:
+          SQLALCHEMY_URI: ${{ steps.db.outputs.url }}
+          PGSSLROOTCERT: /etc/ssl/certs/ca-certificates.crt
+          REPLACE: ${{ inputs.replace }}
+          TARGET: ${{ inputs.target }}
+        run: |
+          if [ "$REPLACE" = true ] && [ "$TARGET" = production ]; then echo "refusing --replace on production" >&2; exit 2; fi
+          args=()
+          if [ "$REPLACE" = true ]; then args+=(--replace); fi
+          uv run --frozen python -m nextflow_telemetry.v2_import "$RUNNER_TEMP/export" "${args[@]}"
+      - name: fetch events
+        # From the private GCS transfer bucket, not R2: the SA has no R2 key (#381, 2026-12-17).
+        if: inputs.task == 'history-backfill'
+        timeout-minutes: 30
+        run: |
+          mkdir -p "$RUNNER_TEMP/events"
+          gcloud storage cp gs://cdsci-nf-telemetry-ops/events.tar - | tar -x -C "$RUNNER_TEMP/events"
+          echo "objects: $(find "$RUNNER_TEMP/events" -name '*.ndjson.gz' | wc -l)"
+      - name: history backfill
+        if: inputs.task == 'history-backfill'
+        timeout-minutes: 300
+        env:
+          SQLALCHEMY_URI: ${{ steps.db.outputs.url }}
+          PGSSLROOTCERT: /etc/ssl/certs/ca-certificates.crt
+          AFTER_KEY: ${{ inputs.after_key }}
+        run: |
+          [[ -z "$AFTER_KEY" || "$AFTER_KEY" =~ ^telemetry/events/dt=[0-9]{4}-[0-9]{2}-[0-9]{2}/[0-9]{6}-[0-9a-f]{8}\.ndjson\.gz$ ]] \
+            || { echo "after_key must be a telemetry/events/ object key" >&2; exit 2; }
+          uv run --frozen python -m nextflow_telemetry.history_backfill "$RUNNER_TEMP/events" ${AFTER_KEY:+--after "$AFTER_KEY"}

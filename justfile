@@ -24,8 +24,10 @@ help:
 	@echo "Data and dispatch"
 	@echo "  just seed          Register samples + workflow from ArtachoA_2021_sample.tsv."
 	@echo "  just daemon        Run nf-client daemon: claim+run batches until no pending jobs."
-	@echo "  just v2-local      Run the Worker on miniflare with short deadlines (no Cloudflare credentials)."
-	@echo "  just contract      Run the HTTP contract suite (contract/) against a running v2-local."
+	@echo "  just worker-db     Postgres on :55433 (nf_telemetry, nf_cf_test) for the Worker and its tests."
+	@echo "  just v2-local      Run the Worker on miniflare against worker-db (no Cloudflare credentials)."
+	@echo "  just pg-local      Throwaway Postgres + the Python API on :8000 for the contract suite."
+	@echo "  just contract      Run the HTTP contract suite (contract/) against a running v2-local or pg-local."
 	@echo "  just cmd-schema-pin <commit>   Re-pin the cMD data dictionary and regenerate cmd.yaml."
 	@echo ""
 	@echo "Container workflows"
@@ -36,7 +38,7 @@ help:
 	@echo ""
 	@echo "Production deploy (onclappc02)"
 	@echo "  just deploy-onclappc02   Fetch OAuth secrets from GCP SM, rebuild+restart the API."
-	@echo "  just deploy-clients [alpine|anvil|bridges2|all] [ref]   Deploy HPC daemons at a pushed commit (FORCE=1 over active runs)."
+	@echo "  just deploy-clients [alpine|anvil|bridges2|fasrc|all] [ref]   Deploy HPC daemons at a pushed commit (FORCE=1 over active runs)."
 
 # Install project + dev dependencies into .venv using uv.
 sync:
@@ -48,9 +50,9 @@ doctor:
 	@echo "python: $$(uv run python --version)"
 	@echo "docker compose: $$(docker compose version --short)"
 
-# Run API locally with auto-reload (expects SQLALCHEMY_URI in env).
+# Run API locally with auto-reload (expects SQLALCHEMY_URI in env; BLOB_STORE_URL defaults to ./.blobs).
 run:
-	uv run uvicorn nextflow_telemetry.main:app --reload --host 0.0.0.0 --port 8000 --reload-dir src
+	BLOB_STORE_URL=${BLOB_STORE_URL:-$PWD/.blobs} uv run uvicorn nextflow_telemetry.main:app --reload --host 0.0.0.0 --port 8000 --reload-dir src
 
 # Validate local API + DB connectivity.
 health:
@@ -138,15 +140,57 @@ v2-e2e: v2-reset v2-seed
 	just v2-run test,stochastic SRR9990004
 	curl -s {{v2_url}}/api/admin/stats
 
+# M6 (#376): export v2's ControlDO to R2 and copy it to dir/<export_id> (prints the path).
+v2-export dir:
+	id=$(curl -sf -X POST -H "Authorization: Bearer $(gcloud secrets versions access latest --secret=cdsci-nf-telemetry-v2-api-token --project=cdsci-infra)" {{v2_url}}/api/admin/export | python3 -c 'import sys,json;print(json.load(sys.stdin)["export_id"])'); \
+	  rclone copy r2:nf-telemetry/exports/$id {{dir}}/$id && echo {{dir}}/$id
+
+# M6 (#376): import an export into $SQLALCHEMY_URI (alembic head) and print the verification report.
+v2-import dir *flags:
+	uv run python -m nextflow_telemetry.v2_import {{dir}} {{flags}}
+
+# M5 (#375): replay the events between two exports into $SQLALCHEMY_URI (a scratch database) and compare with the second.
+v2-replay before after events:
+	uv run python -m nextflow_telemetry.v2_replay {{before}} {{after}} {{events}}
+
+# Postgres for the Worker (#443): nf_telemetry (wrangler dev) and nf_cf_test (cf vitest),
+# both at the planetscale head, on 127.0.0.1:55433. Recreated on every run.
+worker-db:
+	docker rm -f nf-worker-pg >/dev/null 2>&1 || true
+	docker run -d --rm --name nf-worker-pg -e POSTGRES_PASSWORD=postgres -p 127.0.0.1:55433:5432 postgres:16-alpine
+	until docker exec nf-worker-pg pg_isready -U postgres -h 127.0.0.1 >/dev/null 2>&1; do sleep 1; done
+	for db in nf_telemetry nf_cf_test; do \
+	  docker exec nf-worker-pg createdb -U postgres $db && \
+	  SQLALCHEMY_URI=postgresql://postgres:postgres@127.0.0.1:55433/$db uv run alembic -n planetscale upgrade head; \
+	done
+
 # Local v2 for the contract suite (#372): miniflare, no Cloudflare credentials,
-# 6 s claim TTL and liveness, no catalog proxy. Same flags as .github/workflows/contract.yml.
-v2-local:
-	cd cf && npx wrangler dev --ip 127.0.0.1 --port 8787 \
-	  --var CLAIM_TTL_MINUTES:0.1 --var LIVENESS_MINUTES:0.1 --var CATALOG_URL: --var API_TOKEN:contract-token
+# 6 s claim TTL and liveness, no catalog proxy. Miniflare never fires Cron Triggers, so a
+# ticker hits wrangler's /__scheduled once a second (--test-scheduled) and the deadline sweep
+# runs every second (#444). Same flags as .github/workflows/contract.yml.
+v2-local: worker-db
+	(while sleep 1; do curl -s -o /dev/null --max-time 5 'http://127.0.0.1:8787/__scheduled?cron=*+*+*+*+*' || true; done) & \
+	  ticker=$!; trap 'kill $ticker' EXIT; \
+	  cd cf && npx wrangler dev --ip 127.0.0.1 --port 8787 --test-scheduled \
+	  --var CLAIM_TTL_MINUTES:0.1 --var LIVENESS_MINUTES:0.1 --var API_TOKEN:contract-token
+
+# Postgres control plane for the contract suite (#373): a throwaway postgres:16 on
+# 127.0.0.1:55432, migrated to head, then the API on :8000. Same env as the CI pg-local job.
+pg-local:
+	docker rm -f nf-pg-local >/dev/null 2>&1 || true
+	docker run -d --rm --name nf-pg-local -e POSTGRES_PASSWORD=postgres -p 127.0.0.1:55432:5432 postgres:16-alpine
+	until docker exec nf-pg-local pg_isready -U postgres -h 127.0.0.1 >/dev/null 2>&1; do sleep 1; done
+	d=$(mktemp -d); mkdir -p "$d/events" "$d/blobs"; \
+	export SQLALCHEMY_URI=postgresql://postgres:postgres@127.0.0.1:55432/postgres DISPATCH_TOKEN=contract-token OPERATOR_TOKEN=contract-token \
+	  CLAIM_TTL_MINUTES=0.1 LIVENESS_MINUTES=0.1 DEADLINE_SWEEP_ENABLED=1 DEADLINE_SWEEP_SECONDS=1 BLOB_STORE_URL="$d/blobs" EVENTS_ARCHIVE_URL="$d/events" \
+	  V2_API_URL=http://127.0.0.1:8000/api; \
+	uv run alembic upgrade head && uv run uvicorn nextflow_telemetry.main:app --host 127.0.0.1 --port 8000
 
 # HTTP contract suite against a running target; defaults match `just v2-local`.
-contract url="http://127.0.0.1:8787" token="contract-token":
-	CONTRACT_BASE_URL={{url}} CONTRACT_TOKEN={{token}} CONTRACT_ALLOW_WRITES=1 CONTRACT_FAST_CLOCK_SECONDS=20 \
+# An empty fast_clock leaves the timer tier skipped; just has no named recipe arguments, so pass all three
+# positionally. Both `v2-local` and `pg-local` fire every deadline within 20 s.
+contract url="http://127.0.0.1:8787" token="contract-token" fast_clock="20":
+	CONTRACT_BASE_URL={{url}} CONTRACT_TOKEN={{token}} CONTRACT_ALLOW_WRITES=1 CONTRACT_FAST_CLOCK_SECONDS={{fast_clock}} \
 	  uv run pytest contract -v
 
 # Seed samples + workflow from the ArtachoA_2021 TSV and reconcile jobs.

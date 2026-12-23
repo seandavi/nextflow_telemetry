@@ -10,10 +10,15 @@ import asyncio
 import importlib
 import os
 import sys
+import tempfile
 from collections.abc import Generator
 
 import pytest
 from testcontainers.postgres import PostgresContainer
+
+# config reads these at import; local directories keep tests off R2.
+os.environ.setdefault("BLOB_STORE_URL", tempfile.mkdtemp(prefix="blobs-"))
+os.environ.setdefault("EVENTS_ARCHIVE_URL", tempfile.mkdtemp(prefix="events-"))
 
 
 # ---------------------------------------------------------------------------

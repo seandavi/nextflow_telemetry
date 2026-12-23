@@ -7,7 +7,11 @@ the dashboard consumes.
 from __future__ import annotations
 
 import gzip
+import importlib
 import json
+import logging
+import sys
+import time
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
@@ -190,3 +194,76 @@ async def test_refresh_reads_only_new_files_and_asks_v2_once_per_run(svc, archiv
     _write(tmp_path, NOW.date().isoformat(), "130000-more.ndjson.gz", [_task("run-a", "s9", "humann", "COMPLETED")])
     assert (await svc.tasks(window_days=10000))["total"] == 8
     assert v2_calls == [{"run-a", "run-b"}]
+
+
+def _flow(run, event, task_id, process):
+    return {
+        "run_name": run, "run_id": f"id-{run}", "event": event, "source": "weblog", "sample_id": "s1",
+        "process": process, "utc_time": NOW.isoformat(), "received_at": NOW.isoformat(),
+        "payload": {"runName": run, "event": event, "trace": {"task_id": task_id, "process": process, "status": "RUNNING"}},
+    }
+
+
+async def test_running_counts_tasks_of_running_runs(archive, tmp_path, db_asyncpg_url):
+    from sqlalchemy import insert
+    from sqlalchemy.ext.asyncio import create_async_engine
+
+    from nextflow_telemetry.control_db import runs_tbl
+
+    engine = create_async_engine(db_asyncpg_url)
+    async with engine.begin() as conn:
+        await conn.execute(insert(runs_tbl).values(run_name="run-a", status="running", claimed_at=NOW))
+        await conn.execute(insert(runs_tbl).values(run_name="run-b", status="completed", claimed_at=NOW, completed_at=NOW))
+    live = [
+        *(_flow("run-a", e, "11", "kneaddata") for e in ("process_submitted", "process_started")),
+        *(_flow("run-a", e, "12", "kneaddata") for e in ("process_submitted",)),
+        *(_flow("run-a", e, "13", "humann") for e in ("process_submitted", "process_started", "process_completed")),
+        *(_flow("run-b", e, "14", "kneaddata") for e in ("process_submitted", "process_started")),
+    ]
+    _write(tmp_path, NOW.date().isoformat(), "140000-live.ndjson.gz", live)
+    try:
+        body = models.RunningProcessesResponse.model_validate(
+            await ProcessMetricsService(engine=engine, archive=archive).running()
+        )
+    finally:
+        await engine.dispose()
+
+    assert (body.active_nf_runs, body.total_running, body.total_queued) == (1, 1, 1)
+    assert [(p.process, p.running, p.queued) for p in body.by_process] == [("kneaddata", 1, 1)]
+
+
+def test_lifespan_warms_event_archive(tmp_path, monkeypatch):
+    _write(tmp_path / "events", NOW.date().isoformat(), "120000-a.ndjson.gz",
+           [_task("run-a", "s1", "kneaddata", "COMPLETED")])
+    monkeypatch.setenv("EVENTS_ARCHIVE_URL", str(tmp_path / "events"))
+    monkeypatch.setenv("BLOB_STORE_URL", str(tmp_path / "blobs"))
+    monkeypatch.setenv("TELEMETRY_SKIP_DB_INIT", "1")
+    monkeypatch.setenv("V2_API_URL", "http://v2.invalid/api")
+    for flag in ("DEADLINE_SWEEP_ENABLED", "RETIRED_ARCHIVE_ENABLED", "EVENT_INGEST_ENABLED"):
+        monkeypatch.delenv(flag, raising=False)
+    for name in list(sys.modules):
+        if name.startswith("nextflow_telemetry"):
+            del sys.modules[name]
+    module = importlib.import_module("nextflow_telemetry.main")
+    monkeypatch.setattr(
+        sys.modules["nextflow_telemetry.services.v2_api"], "run_workflows",
+        lambda _url, runs: {r: ("cmgd_nextflow", "2.2.1") for r in runs},
+    )
+    with TestClient(module.app):
+        deadline = time.monotonic() + 5
+        while module.event_archive._refreshed_at is None and time.monotonic() < deadline:
+            time.sleep(0.05)
+        assert module.event_archive._refreshed_at is not None
+        assert len(module.event_archive._files) == 1
+        assert module.event_archive.query("select count(*) as n from task_executions")[0]["n"] == 1
+
+
+async def test_warm_logs_and_swallows_a_failed_load(archive, monkeypatch, caplog):
+    def boom():
+        raise RuntimeError("r2 down")
+
+    monkeypatch.setattr(archive, "refresh", boom)
+    with caplog.at_level(logging.ERROR, logger="nextflow_telemetry"):
+        assert await archive.warm() is None
+    assert "event_archive.warm_failed" in [r.getMessage() for r in caplog.records]
+    assert archive._refreshed_at is None

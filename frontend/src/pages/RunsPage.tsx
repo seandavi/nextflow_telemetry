@@ -47,7 +47,7 @@ function RunDrawer({ runName, onClose }: { runName: string; onClose: () => void 
     <Panel>
       <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
         <SectionHeader title={runName} sub="Run detail" />
-        <button onClick={onClose} style={{
+        <button type="button" onClick={onClose} aria-label={`Close run detail for ${runName}`} style={{
           background: 'transparent', border: `1px solid ${T.border}`, color: T.muted,
           borderRadius: 4, padding: '2px 10px', fontSize: 12, cursor: 'pointer',
         }}>Close</button>
@@ -86,7 +86,7 @@ function RunDrawer({ runName, onClose }: { runName: string; onClose: () => void 
 
           {detail.job_status_counts && Object.keys(detail.job_status_counts).length > 0 && (
             <div style={{ padding: '8px 12px', background: 'rgba(255,255,255,0.01)', border: `1px solid ${T.border}`, borderRadius: 6 }}>
-              <div style={{ fontSize: 12.5, fontWeight: 600, color: T.text, marginBottom: 8 }}>Sample Processing Progress</div>
+              <h3 style={{ fontSize: 12.5, fontWeight: 600, color: T.text, marginBottom: 8 }}>Sample Processing Progress</h3>
               <div style={{ display: 'flex', gap: 10, flexWrap: 'wrap' }}>
                 {Object.entries(detail.job_status_counts).map(([status, n]) => (
                   <span key={status} style={{
@@ -113,16 +113,16 @@ function RunDrawer({ runName, onClose }: { runName: string; onClose: () => void 
 
           {detail.failed_tasks && detail.failed_tasks.length > 0 && (
             <div style={{ marginTop: 6 }}>
-              <div style={{ fontSize: 12.5, fontWeight: 600, color: T.red, marginBottom: 8 }}>Failed / Aborted Tasks ({detail.failed_tasks.length})</div>
+              <h3 style={{ fontSize: 12.5, fontWeight: 600, color: T.red, marginBottom: 8 }}>Failed / Aborted Tasks ({detail.failed_tasks.length})</h3>
               <div style={{ overflowX: 'auto', border: `1px solid ${T.border}`, borderRadius: 6, background: T.elevated }}>
                 <table style={{ width: '100%', borderCollapse: 'collapse', fontSize: 11.5, textAlign: 'left' }}>
                   <thead>
                     <tr style={{ borderBottom: `1px solid ${T.border}`, color: T.muted }}>
-                      <th style={{ padding: '6px 8px' }}>Process</th>
-                      <th style={{ padding: '6px 8px' }}>Sample ID</th>
-                      <th style={{ padding: '6px 8px' }}>Attempt</th>
-                      <th style={{ padding: '6px 8px' }}>Exit</th>
-                      <th style={{ padding: '6px 8px' }}>Error Action</th>
+                      <th scope="col" style={{ padding: '6px 8px' }}>Process</th>
+                      <th scope="col" style={{ padding: '6px 8px' }}>Sample ID</th>
+                      <th scope="col" style={{ padding: '6px 8px' }}>Attempt</th>
+                      <th scope="col" style={{ padding: '6px 8px' }}>Exit</th>
+                      <th scope="col" style={{ padding: '6px 8px' }}>Error Action</th>
                     </tr>
                   </thead>
                   <tbody>
@@ -143,10 +143,12 @@ function RunDrawer({ runName, onClose }: { runName: string; onClose: () => void 
 
           <div style={{ display: 'flex', gap: 12, fontSize: 12.5 }}>
             <span style={{ color: detail.nextflow_log_available ? T.green : T.muted }}>
-              {detail.nextflow_log_available ? '✓' : '✗'} .nextflow.log
+              <span aria-hidden="true">{detail.nextflow_log_available ? '✓' : '✗'}</span> .nextflow.log
+              <span className="sr-only">{detail.nextflow_log_available ? ' available' : ' missing'}</span>
             </span>
             <span style={{ color: detail.wrapper_output_log_available ? T.green : T.muted }}>
-              {detail.wrapper_output_log_available ? '✓' : '✗'} wrapper output log
+              <span aria-hidden="true">{detail.wrapper_output_log_available ? '✓' : '✗'}</span> wrapper output log
+              <span className="sr-only">{detail.wrapper_output_log_available ? ' available' : ' missing'}</span>
             </span>
           </div>
         </div>
@@ -167,10 +169,11 @@ export default function RunsPage({ pollInterval = 30_000 }: { pollInterval?: num
   const columns: Column<RunListItem>[] = [
     { key: 'run_name', label: 'Run', mono: true,
       render: (v, row) => (
-        <span onClick={() => setSelected(row.run_name)}
-          style={{ color: T.accent, cursor: 'pointer', textDecoration: 'underline' }}>
+        <button type="button" onClick={() => setSelected(row.run_name)}
+          aria-label={`Show run detail for ${row.run_name}`} title={row.run_name}
+          style={{ color: T.accent, cursor: 'pointer', textDecoration: 'underline', background: 'transparent', border: 'none', padding: 0, font: 'inherit' }}>
           {String(v).slice(0, 20)}
-        </span>
+        </button>
       ) },
     { key: 'workflow_id', label: 'Workflow', mono: true },
     { key: 'classification', label: 'State',
@@ -190,9 +193,9 @@ export default function RunsPage({ pollInterval = 30_000 }: { pollInterval?: num
   return (
     <PageWrap>
       <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 12 }}>
-        <SectionHeader title="Runs" sub="Workflow runs with derived state classification" />
+        <SectionHeader level={1} title="Runs" sub="Workflow runs with derived state classification" />
         <span style={{ fontSize: 11, color: T.muted }}>
-          {fmtUpdated(lastUpdated)} · <button onClick={refresh} style={{
+          {fmtUpdated(lastUpdated)} · <button type="button" onClick={refresh} style={{
             background: 'transparent', border: 'none', color: T.accent, cursor: 'pointer', fontSize: 11,
           }}>refresh</button>
         </span>
@@ -203,7 +206,8 @@ export default function RunsPage({ pollInterval = 30_000 }: { pollInterval?: num
         <KPICard label="Completed" value={fmtNum(counts['completed'] ?? 0)} accent={T.green} />
         <KPICard label="Active" value={fmtNum(counts['active'] ?? 0)} accent={T.accent} />
         <KPICard label="Needs attention" value={fmtNum(attention)}
-          sub="wrapper-failed / ended-no-log / stalled" accent={attention ? T.red : T.muted} />
+          sub="wrapper-failed / ended-no-log / stalled" accent={attention ? T.red : T.muted}
+          status={attention ? 'bad' : 'ok'} statusLabel={attention ? 'Needs attention' : 'None'} />
       </div>
 
       {selected && <div style={{ marginBottom: 16 }}><RunDrawer runName={selected} onClose={() => setSelected(null)} /></div>}

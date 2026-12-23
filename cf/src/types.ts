@@ -7,6 +7,8 @@ export interface Env {
   RUN: DurableObjectNamespace<RunDO>;
   SINK: DurableObjectNamespace<SinkDO>;
   STORE: R2Bucket;
+  /** PlanetScale Postgres through Hyperdrive (ADR-0014); caching is off on the config. */
+  HYPERDRIVE: Hyperdrive;
 
   CLAIM_TTL_MINUTES: string;
   SUBMIT_BACKSTOP_HOURS: string;
@@ -16,8 +18,6 @@ export interface Env {
   API_TOKEN?: string;
   /** Must be exactly "true" for POST /admin/reset to do anything. */
   ALLOW_RESET?: string;
-  /** Catalog service API base (e.g. https://host/api); the historical tier proxies there. */
-  CATALOG_URL?: string;
 }
 
 /**
@@ -32,9 +32,7 @@ type Async<T> = {
   [K in keyof T]: T[K] extends (...a: infer A) => infer R ? (...a: A) => Promise<Awaited<R>> : never;
 };
 
-/** There is one ControlDO and one SinkDO; RunDO is keyed by run_name. */
+/** There is one ControlDO and one SinkDO; both are frozen and only /admin/export reads them (ADR-0014). */
 export const control = (env: Env) =>
   env.CONTROL.get(env.CONTROL.idFromName("v1")) as unknown as Async<ControlDO>;
 export const sink = (env: Env) => env.SINK.get(env.SINK.idFromName("v1")) as unknown as Async<SinkDO>;
-export const runDo = (env: Env, runName: string) =>
-  env.RUN.get(env.RUN.idFromName(runName)) as unknown as Async<RunDO>;

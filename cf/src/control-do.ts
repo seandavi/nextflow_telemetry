@@ -18,10 +18,11 @@
  * the claim path already scopes every query to one workflow version.
  */
 import { DurableObject } from "cloudflare:workers";
-import { readsetIdForRuns } from "./readset";
+import { normalizeRuns, readsetIdForRuns } from "./readset";
+import { classifyRun } from "./control-store";
 import { SCHEMA } from "./schema";
 import type { Env } from "./types";
-import { gzip, ndjson, uuidv7 } from "./util";
+import { gzip, ndjson, serialized, uuidv7 } from "./util";
 
 /** Run states that have already had their terminal write; closing again is a no-op. */
 const RUN_TERMINAL = ["completed", "failed", "expired"];
@@ -32,6 +33,11 @@ const SWEEP_REASON_DEFAULT = "run completed without MARK_COMPLETE";
 
 /** Rows per archive object — bounds both the JSON in memory and the R2 body. */
 const ARCHIVE_CHUNK = 5_000;
+/** Every ControlDO table, in the issue's order (#376). */
+const EXPORT_TABLES = ["samples", "collections", "collection_samples", "workflows", "jobs",
+  "job_counts", "runs", "dead_letter", "daemons", "run_task_counts", "run_failed_tasks"];
+/** Rows per export object. */
+const EXPORT_CHUNK = 10_000;
 
 type Row = Record<string, any>;
 
@@ -43,6 +49,7 @@ export class ControlDO extends DurableObject<Env> {
     this.sql = ctx.storage.sql;
     this.sql.exec(SCHEMA);
     this.addWorkflowBundleColumns();
+    this.addJobPriority();
     this.backfillJobCounts();
     // Digests are async (Web Crypto); hold every request until the migration is in.
     ctx.blockConcurrencyWhile(() => this.addReadsetIds());
@@ -85,6 +92,13 @@ export class ControlDO extends DurableObject<Env> {
     const cols = this.columns("workflows");
     if (!cols.has("params")) this.sql.exec(`alter table workflows add column params text not null default '{}'`);
     if (!cols.has("collections")) this.sql.exec(`alter table workflows add column collections text`);
+  }
+
+  /** #420: objects created before priority get the column; every existing job reads 0. */
+  private addJobPriority(): void {
+    if (!this.columns("jobs").has("priority")) {
+      this.sql.exec(`alter table jobs add column priority integer not null default 0`);
+    }
   }
 
   /**
@@ -131,7 +145,7 @@ export class ControlDO extends DurableObject<Env> {
   }): Promise<Row> {
     // Canonical form: sorted + deduplicated SRR set, matching v1's
     // parse_srrs/normalisation so sample identity stays content-addressed.
-    const acc = normalizeSrrs(req.ncbi_accession);
+    const acc = normalizeRuns(req.ncbi_accession);
     // The only await, before any SQL: the writes below stay one atomic block.
     const readsetId = await readsetIdForRuns(acc);
     const now = iso();
@@ -437,6 +451,7 @@ export class ControlDO extends DurableObject<Env> {
    */
   reconcileJobs(): number {
     const now = iso();
+    // priority is left to the column default (0); a registration-level default would select it from w here (#420).
     return this.run(
       `insert or ignore into jobs (sample_id, workflow_pk, workflow_id, workflow_version, status, retry_count, created_at)
        select s.sample_id, w.id, w.workflow_id, w.version, 'pending', 0, ?
@@ -452,11 +467,32 @@ export class ControlDO extends DurableObject<Env> {
   }
 
   /**
+   * Operator priority (#420): every pending job whose sample is in the collection,
+   * optionally of one registration. Claimed and later jobs keep theirs. Returns the jobs
+   * matched (the same on a repeat call), or null for an unknown collection or workflow.
+   */
+  setJobPriority(collectionId: string, priority: number, workflowPk: number | null): number | null {
+    if (!this.first(`select 1 as x from collections where collection_id = ?`, collectionId)) return null;
+    if (workflowPk !== null && !this.first(`select 1 as x from workflows where id = ?`, workflowPk)) return null;
+    return this.run(
+      `update jobs set priority = ?
+        where status = 'pending' and (? is null or workflow_pk = ?)
+          and sample_id in (select sample_id from collection_samples where collection_id = ?)`,
+      priority,
+      workflowPk,
+      workflowPk,
+      collectionId,
+    );
+  }
+
+  /**
    * Claim up to `limit` pending jobs for ONE workflow version and mint a run.
    *
    * Two-step pick-then-take is kept from v1 for its *ordering* semantics
-   * (oldest pending job decides the workflow, one workflow version per
-   * batch), not for its locking — there is nothing to lock here.
+   * (the highest-priority pending job decides the workflow version, ties as
+   * before: lowest workflow_id, workflow_version; one version per batch, taken
+   * highest priority first, then oldest), not for its locking — there is
+   * nothing to lock here.
    */
   claimBatch(limit: number, workflowIds?: string[] | null, workflowVersion?: string | null) {
     const where = [`j.status = 'pending'`, `w.status = 'active'`];
@@ -471,11 +507,15 @@ export class ControlDO extends DurableObject<Env> {
     }
     const w = where.join(" and ");
 
+    // ponytail: no index leads with priority, so both queries sort every pending job in
+    // scope (~55k rows read per claim at 2026-11 volume, a few hundred claims a day).
+    // Add (status, priority desc, workflow_id, workflow_version, created_at) if rows read
+    // ever matter; v2 retires at M10.
     const pick = this.first(
       `select j.workflow_id, j.workflow_version from jobs j
          join workflows w on j.workflow_pk = w.id
         where ${w}
-        order by j.workflow_id, j.workflow_version, j.created_at, j.id
+        order by j.priority desc, j.workflow_id, j.workflow_version, j.created_at, j.id
         limit 1`,
       ...args,
     );
@@ -485,7 +525,7 @@ export class ControlDO extends DurableObject<Env> {
       `select j.id, j.sample_id, j.workflow_pk, w.repository_url, w.revision, w.params, w.sample_key
          from jobs j join workflows w on j.workflow_pk = w.id
         where ${w} and j.workflow_id = ? and j.workflow_version = ?
-        order by j.created_at, j.id
+        order by j.priority desc, j.created_at, j.id
         limit ?`,
       ...args,
       pick.workflow_id,
@@ -1191,6 +1231,47 @@ export class ControlDO extends DurableObject<Env> {
     return Object.fromEntries(tables.map((t) => [t, this.all(`select * from ${t}`)]));
   }
 
+  /**
+   * Consistent whole-DO export for the Postgres migration (ADR-0013 §8, #376).
+   * blockConcurrencyWhile holds every other request until the last object is written,
+   * so the R2 puts between chunks can't interleave a claim or an event.
+   */
+  async exportSnapshot(prefix: string, chunk = EXPORT_CHUNK): Promise<{
+    exported_at: string;
+    sequences: Record<string, number>;
+    tables: Record<string, { rows: number; objects: string[] }>;
+  }> {
+    return serialized(this.ctx, async () => {
+      const exported_at = iso();
+      const sequences = Object.fromEntries(
+        this.all(`select name, seq from sqlite_sequence`).map((r) => [r.name as string, r.seq as number]),
+      );
+      const tables: Record<string, { rows: number; objects: string[] }> = {};
+      for (const t of EXPORT_TABLES) {
+        const out = { rows: 0, objects: [] as string[] };
+        let after = 0;
+        for (;;) {
+          // Every v2 table is a rowid table, so rowid is a stable keyset.
+          const rows = this.all(
+            `select rowid as __export_rowid, * from ${t} where rowid > ? order by rowid limit ?`,
+            after,
+            chunk,
+          );
+          if (!rows.length) break;
+          after = rows[rows.length - 1].__export_rowid as number;
+          for (const r of rows) delete r.__export_rowid;
+          const key = `${prefix}/${t}/${String(out.objects.length).padStart(4, "0")}.ndjson.gz`;
+          await this.env.STORE.put(key, await gzip(ndjson(rows)));
+          out.objects.push(key);
+          out.rows += rows.length;
+          if (rows.length < chunk) break;
+        }
+        tables[t] = out;
+      }
+      return { exported_at, sequences, tables };
+    });
+  }
+
   private async appendLedger(runName: string, outcome: Row): Promise<void> {
     const d = new Date();
     const key = `ledger/${d.getUTCFullYear()}/${String(d.getUTCMonth() + 1).padStart(2, "0")}/${runName}.jsonl`;
@@ -1226,11 +1307,6 @@ function hydrateWorkflow(row: Row): Row {
   return { ...row, params: safeJson(row.params), collections: row.collections ? JSON.parse(row.collections) : null };
 }
 
-/** Sorted, deduplicated, ';'-joined — v1's canonical SRR form. */
-function normalizeSrrs(acc: string): string {
-  return [...new Set(acc.split(/[;,\s]+/).map((s) => s.trim()).filter(Boolean))].sort().join(";");
-}
-
 const DAEMON_ACTIVE_MS = 2 * 60_000;
 // status is whatever the daemon last reported ("running"/"idle"); a daemon that
 // died never reports again, so past the threshold it reads "stale".
@@ -1239,26 +1315,4 @@ function withActive(row: Row): Row {
   return { ...row, is_active, status: is_active ? row.status : "stale" };
 }
 
-const RUN_STALE_MS = 15 * 60_000;
 const RUN_FAILED_TASKS_MAX = 200;
-
-/**
- * Derived run state. Ported verbatim from v1 routers/runs.py `_classify_run`
- * — the two shapes worth naming are a driver that exited non-zero
- * (`wrapper-failed`) and a run that ended without ever uploading its
- * .nextflow.log (`ended-no-log`, the signature of a hard-killed allocation).
- */
-export function classifyRun(row: Row): string {
-  const wec = row.wrapper_exit_code;
-  if (wec != null && wec !== 0) return "wrapper-failed";
-  if (["claimed", "submitted", "running"].includes(row.status as string)) {
-    // No wrapper heartbeat yet: the batch is waiting in the scheduler queue,
-    // which can take days. The submit backstop alarm closes it if it never starts.
-    if (row.status !== "running" && row.last_heartbeat_at == null) return "queued";
-    const hb = row.last_heartbeat_at ?? row.submitted_at ?? row.claimed_at;
-    if (hb && Date.now() - Date.parse(hb as string) > RUN_STALE_MS) return "stalled";
-    return "active";
-  }
-  if (row.nextflow_log_uploaded_at == null) return "ended-no-log";
-  return (row.status as string) ?? "unknown";
-}

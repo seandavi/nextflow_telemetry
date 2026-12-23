@@ -1,43 +1,55 @@
-# nf_telemetry v2 — Cloudflare-native control plane
+# nf_telemetry v2 — Cloudflare Worker control plane
 
-A drop-in replacement for the FastAPI + Postgres server in `src/nextflow_telemetry/`,
-built on Workers + Durable Objects + R2. **The wire protocol is unchanged**: nf-client,
-the SLURM run wrapper, the Nextflow weblog hook and the dashboard only need a new base URL.
+A drop-in replacement for the FastAPI + Postgres server in `src/nextflow_telemetry/`.
+**The wire protocol is unchanged**: nf-client, the SLURM run wrapper, the Nextflow weblog
+hook and the dashboard only need a new base URL.
+
+Storage is PlanetScale Postgres through Hyperdrive ([ADR-0014](../docs/adr/0014-control-plane-on-workers-hyperdrive-planetscale.md),
+which amends 0013). The routes run SQL (`pg`, one client per request) through `ControlStore`
+(`src/control-store.ts`), the TypeScript twin of the Python `services/transitions.py`,
+`registry.py`, `control_reads.py` and `fleet.py`. Events write straight to Postgres, in one
+transaction per request. The Durable Objects (`ControlDO`, `RunDO`, `SinkDO`) get no writes
+any more and stay bound and exported until M10 (#380) deletes them. `RunDO` is frozen: its
+only code is an `alarm()` that clears its own storage, so a pending ADR-0013 timer can't
+close a run in the state the export reads. `POST /admin/export`
+still reads the frozen `ControlDO` and `SinkDO`. Alembic (in `src/nextflow_telemetry/`) is the
+schema's source of truth.
 
 ```
 HPC (Anvil / Alpine) — unchanged
 nf-client · run_wrapper · nextflow -with-weblog
                  │ HTTPS, v1 paths
                  ▼
-        ┌──────────────────┐
-        │  API Worker      │  Hono; parse → route. No business logic.
-        └───┬─────┬─────┬──┘
-            │     │     │
-   ┌────────▼─┐ ┌─▼────────┐ ┌▼──────────┐
-   │ControlDO │ │ RunDO    │ │ SinkDO    │
-   │ (single) │ │ per run  │ │ (single)  │
-   │ samples  │ │ deadline │ │ event     │
-   │ workflows│ │ alarm +  │ │ buffer +  │
-   │ jobs     │ │ heartbeat│ │ process   │
-   │ runs     │ │ absorber │ │ counters  │
-   │ DLQ      │ └────┬─────┘ └────┬──────┘
-   │ daemons  │◄─────┘            │
-   └────┬─────┘  closes the run   │
-        │                         │
-        ▼                         ▼
-   R2: ledger/ snapshots/    R2: telemetry/events/dt=…/*.ndjson.gz
-       nextflow-logs/ task-logs/
+        ┌──────────────────┐        ┌──────────────────────────┐
+        │  API Worker      │ pg     │ PlanetScale Postgres     │
+        │  Hono; ControlStore├──────►│ via Hyperdrive           │
+        └────────┬─────────┘        │ samples workflows jobs   │
+                 │                  │ runs dead_letter daemons │
+                 ▼                  │ task_events …            │
+   R2: nextflow-logs/ task-logs/    └──────────────────────────┘
+       exports/
 ```
 
 ## Commands
 
 ```bash
-npm install
-npm test          # vitest + real DOs via miniflare — the full job lifecycle
+just worker-db    # Postgres on 127.0.0.1:55433: nf_telemetry (wrangler dev) and nf_cf_test (vitest)
+cd cf && npm ci
+npm test          # vitest on miniflare + that Postgres — the full job lifecycle
 npm run typecheck
-npm run dev       # local server on :8787
-npm run deploy    # needs the R2 bucket to exist first (see below)
+just v2-local     # worker-db + the Worker on :8787 (from the repo root)
+just contract   # contract suite against just v2-local, timers included
 ```
+
+`CF_TEST_DATABASE_URL` overrides the test database. `wrangler dev` reads
+`localConnectionString`, or `WRANGLER_HYPERDRIVE_LOCAL_CONNECTION_STRING_HYPERDRIVE`.
+Staging deploys with `npm run deploy` (`wrangler deploy --env staging`).
+
+Production deploys from main with `npm run deploy:production` (`wrangler deploy`). It has
+served from PlanetScale through Hyperdrive since the M8 cutover on 2026-12-18 (#378). Nothing
+deploys `cf/` automatically. New Cron Triggers take about 10 minutes to start firing after a
+deploy; the sweep's outage grace covers the gap. Roll back a bad deploy with
+`npx wrangler rollback`.
 
 First deploy:
 
@@ -45,8 +57,8 @@ First deploy:
 export CLOUDFLARE_API_TOKEN=$(gcloud secrets versions access latest \
   --secret=cdsci-cloudflare-workers-token --project=cdsci-infra)
 npx wrangler r2 bucket create nf-telemetry
-npx wrangler deploy
-npx wrangler secret put API_TOKEN     # optional; enforces bearer auth on writes
+npx wrangler deploy                   # production
+npx wrangler secret put API_TOKEN     # required; writes answer 503 while it is unset
 ```
 
 Then point a client at it — the only change on the HPC side:
@@ -71,9 +83,19 @@ the rest of the contract work, generated TS types and validation on every route,
 Teardown and rebuild is the supported cycle on a staging deploy. **Reset is
 disabled in production** (`ALLOW_RESET="false"` in `wrangler.jsonc`;
 `POST /admin/reset` returns 403). To use it, deploy a disposable copy with
-`wrangler deploy --var ALLOW_RESET:true` against a separate name/bucket (for
-example `--name nf-telemetry-staging` plus its own R2 bucket and secrets), never
-the production Worker:
+`npx wrangler deploy --env staging --var ALLOW_RESET:true`, never the production
+Worker. The `staging` environment in `wrangler.jsonc` deploys as `nf-telemetry-staging`
+with its own bindings: R2 bucket `nf-telemetry-staging`, Hyperdrive
+`nf-telemetry-staging-db`, and the `API_TOKEN` secret (`npx wrangler secret put
+API_TOKEN --env staging`, value in GSM `cdsci-nf-telemetry-staging-api-token`).
+`GET /api/health/db` reports the database's Alembic revision through Hyperdrive.
+
+```bash
+# on the staging deploy
+curl https://nf-telemetry-staging.seandavi.workers.dev/api/health/db
+```
+
+The loop against the deploy:
 
 ```bash
 B=https://nf-telemetry.seandavi.workers.dev
@@ -84,10 +106,9 @@ scripts/migrate_from_v1.py --limit 50                              # light corpu
 scripts/migrate_from_v1.py                                         # or the full catalog
 ```
 
-`POST /admin/reset` empties all three Durable Object classes and deletes every
-object under the R2 prefixes this service writes. It finalises each RunDO before
-wiping the `runs` rows — a RunDO is addressed by `run_name`, so once the rows are
-gone nothing knows which timers to cancel.
+`POST /admin/reset` truncates the control tables (`task_events`, `dead_letter`, `jobs`,
+`runs`, the registry and `daemons`) and deletes every object under the R2 prefixes this
+service writes. It doesn't touch the Durable Objects.
 
 It is guarded by `ALLOW_RESET`, which must be exactly the string `"true"`; the
 check fails closed on any other value, including unset. That is deliberately a
@@ -112,12 +133,14 @@ through unmodified `nf-client add-samples` / `add-cmd`, which is the #183
 acceptance. Cohorts have no write endpoint in either version: a collection
 exists once a sample is registered into it.
 
-Verified 2026-09-21 against the deployed worker: 94-sample happy path, `fail-mark`
-and `fail-fetch` (requeue once, then dead-letter at `max_retries=1`),
-`stochastic` (Nextflow task retries leave `retry_count` at 1), claim expiry at
-exactly `CLAIM_TTL_MINUTES`, liveness closure at exactly last heartbeat +
-`LIVENESS_MINUTES` with reason `presumed dead`, `job_counts` equal to the jobs
-scan afterwards. Two things the recipe does not automate:
+Verified 2026-09-21 against the deployed worker (then on Durable Objects): 94-sample
+happy path, `fail-mark` and `fail-fetch` (requeue once, then dead-letter at
+`max_retries=1`), `stochastic` (Nextflow task retries leave `retry_count` at 1), claim
+expiry at exactly `CLAIM_TTL_MINUTES`, liveness closure at exactly last heartbeat +
+`LIVENESS_MINUTES` with reason `presumed dead`. Deadline expiry is the `* * * * *` Cron Trigger sweep: it
+takes due rows with `SKIP LOCKED`, and if more than `LIVENESS_MINUTES` passed since the last
+sweep (`deadline_sweep.last_swept_at`), it first pushes every open deadline out by the gap.
+So a deadline fires up to a minute late. Two things the recipe does not automate:
 
 - **Timers.** Claim expiry: claim with `curl POST /api/dispatch/batch`, never
   confirm, wait 5 min. Liveness: `nf-client run-wrapper --run-name R
@@ -139,6 +162,9 @@ Things the loop found, so you do not find them again:
   pending job, so a one-run test needs exactly one pending job.
 
 ## How this differs from the v2 spec, and why
+
+*Historical: this section describes the Durable Object design (ADR-0013), which ADR-0014
+replaced with Postgres through Hyperdrive. The Durable Objects are frozen until M10.*
 
 The spec's shape was followed where it earns its keep and collapsed where it
 didn't. Each deviation below removes a moving part without changing observable
@@ -186,28 +212,33 @@ no-op on an already-closed run.
 |---|---|
 | `/dispatch/batch`, `/dispatch/submitted` | full |
 | `/telemetry`, `/api/runs/{run}/event`, `/runs`, `/runs/{run}` | full |
-| `/samples*`, `/workflows*`, `/daemons*`, `/task-logs*`, `/cohorts`, `/cohorts/leaderboard`, `/cohorts/{id}/summary` | full |
-| `/admin/{reconcile-jobs,reset-running,close-run,requeue-dead-letter,dispatchability,stats}` | full |
-| `/metrics/processes/running` | full (live counters in SinkDO) |
-| `/dispatch/requeue-expired`, `/admin/expire-stale-runs`, `/admin/heartbeat-watchdog` | **deprecated no-ops** — expiry is a per-run timer now. v1-shaped success bodies + `Deprecation: true`. |
-| `/metrics/processes/{summary,retries,resources-by-attempt,failures,failure-signatures,tasks,timeline}`, `/cohorts/{id}/failures` | **proxied** to the catalog service when `CATALOG_URL` is set, else **501** — historical tier, see below |
-| `/submissions*`, `/curated*`, `/auth/*` | **not built** — see below |
+| `/samples*` (including `POST /samples/bulk`: NDJSON, ≤ 16 MiB and 100,000 rows, one transaction), `/workflows*`, `/daemons*`, `/task-logs*`, `/cohorts`, `/cohorts/leaderboard`, `/cohorts/{id}/summary` | full |
+| `/submissions`, `/submissions/{id}` | full (ENA lookup in the Worker, one transaction, no write-through; #445) |
+| `/admin/{reconcile-jobs,reset-running,close-run,dead-letter,requeue-dead-letter,job-priority,dispatchability,stats}` | full; `dead-letter` is a GET with `workflow_pk`, `collection` and `resolved` filters, and `requeue-dead-letter` takes optional `workflow_pk`, `collection` and `job_ids` (no body requeues everything) |
+| `/metrics/processes/running` | full (reads `task_events` of the runs with `status = 'running'`) |
+| `/admin/export` | full, reads the frozen `ControlDO`/`SinkDO` (the M8 `v2_import` source) |
+| `/admin/archive-retired` | full: archives retired versions' jobs to `archive/jobs/<pk>/` (also the `0 6 * * *` Cron Trigger) |
+| `/dispatch/requeue-expired`, `/admin/expire-stale-runs`, `/admin/heartbeat-watchdog` | **deprecated no-ops** — expiry is the `* * * * *` Cron Trigger. v1-shaped success bodies + `Deprecation: true`. |
+| `/metrics/processes/{summary,retries,resources-by-attempt,failures,failure-signatures,tasks,timeline}`, `/cohorts/{id}/failures` | full (SQL over `task_events`, `src/process-metrics.ts`) — historical tier, see below |
+| `/curated*`, `/auth/*` | **not built** — see below |
+
+Writes answer 503 while `API_TOKEN` is unset (`/telemetry`, `/runs/{run}/event`, `/task-logs`
+and GETs stay open). Event routes keep the raw run-level `started`/`completed` events in
+`runs.started_payload`/`completed_payload`, and typed per-task rows in `task_events`.
 
 ### Historical tier
 
-The seven analytical endpoints and the cohort failure drill-down all read
-per-task history, which is now NDJSON on R2 rather than a Postgres table. The
-catalog service (the Python app, ADR-0009) answers them with DuckDB over the
-`telemetry/events/` prefix, in v1's response shapes (`src/nextflow_telemetry/models.py`);
-see `services/event_archive.py`. The Worker proxies these GETs, path and query
-string, to the `CATALOG_URL` var (the catalog's API base, e.g.
-`https://nf-telemetry.cancerdatasci.org/api`). While the var is unset, or the
-catalog is unreachable or answers 404 or 5xx, the routes return 501 rather than
-an empty result, so a broken dashboard panel is unambiguous.
+The seven analytical endpoints and the cohort failure drill-down are SQL over `task_events` joined
+to `runs` (`src/process-metrics.ts`, ported from the Python `services/process_metrics.py`), in v1's
+response shapes. They differ from the DuckDB original in five places, all listed in
+`docs/specs/446-pg-hyperdrive-historical-metrics-as-sql.md` (Departures 1–3 and 5): `event_mix` counts
+five event types, `telemetry_id` is a row position, ranked lists have deterministic tie-breaks, and 4xx
+bodies are `{"detail": …}`. History from before the cutover comes from the one-time backfill of the R2
+event log (`python -m nextflow_telemetry.history_backfill`, ADR-0014 §5).
 
-`nf-client` commands that hit the unbuilt routes (`add-study`, anything under
-`submissions`, the curated endpoints, Google OAuth) still need v1. Everything the
-dispatch daemon and run wrapper touch is here.
+The curated endpoints and Google OAuth still need v1. `submit-study`, `submission`,
+`add-samples` (bulk) and `requeue-dlq` are served here, as is everything the dispatch
+daemon and run wrapper touch.
 
 ## Semantics preserved from v1
 
@@ -223,9 +254,10 @@ dispatch daemon and run wrapper touch is here.
 
 Every sample has two ids: the md5 `sample_id` the client registers it under,
 and a `readset_id` (`RS.…`, [ADR-0007](../docs/adr/0007-readset-identity.md))
-that ControlDO computes from the stored run list (`src/readset.ts`). Rows that
-predate the column are backfilled at startup. `readset_id` is null when the run
-list holds anything other than SRR/ERR/DRR run accessions.
+that the Worker computes from the stored run list (`src/readset.ts`). `readset_id` is null
+when the run list holds anything other than SRR/ERR/DRR run accessions, and such a sample
+isn't found by `GET /samples/by-srr/{srr}` (which reads `readset_runs`). Registering a
+sample whose runs already belong to another readset answers 409.
 
 The cutover is per registration: `workflows.sample_key` names the id the
 pipeline is handed as the `sample_id` column of `metadata.tsv`, which becomes
@@ -239,47 +271,43 @@ pipeline is handed as the `sample_id` column of `metadata.tsv`, which becomes
 Jobs, `collection_samples` and `dead_letter` stay keyed by the md5 id for both,
 so cohorts, the leaderboard and job summaries join as before. The key is
 translated in two places: `claimBatch` swaps in the readset id for a
-readset-keyed registration, and `completeSample` accepts a `MARK_COMPLETE` tag
+readset-keyed registration, and the `MARK_COMPLETE` handler accepts a tag
 in either form. A readset-keyed registration gets one job per readset (two md5
 ids can name the same run set) and none for a sample without one.
 `GET /samples/{id}` and `?search=` take either id.
 
+## Export for the Postgres migration (M6)
+
+`POST /api/admin/export` (bearer) writes a consistent snapshot of every ControlDO table
+to R2 for the Postgres import (ADR-0013 §8, #376; `src/nextflow_telemetry/v2_import.py`).
+Since #443 nothing writes the Durable Objects, and `RunDO`'s pending alarms only clear their
+own storage, so the export reads the state as it was at deploy time: the
+cutover (#378) deploys this Worker, then exports the Durable Objects as they were. M10 deletes
+the route with the classes.
+
+- **Layout.** `exports/<export_id>/manifest.json` and
+  `exports/<export_id>/<table>/<nnnn>.ndjson.gz` (up to 10,000 rows per object, rowid
+  order, rows exactly as SQLite holds them). The manifest is written last: its presence
+  means the export is complete. `POST /admin/reset` clears `exports/` too.
+- **Event cursor.** The route flushes SinkDO first, then snapshots ControlDO.
+  `events_cursor` is `{stream, object_key, line_offset}` of the last event object.
+- **Recipes.** `just v2-export DIR` calls the route and `rclone copy`s the export to
+  `DIR/<export_id>`; `just v2-import DIR/<export_id> [--replace]` imports it into
+  `$SQLALCHEMY_URI` and prints the verification report.
+
 ## Cost shape
 
-Durable Objects bill rows read ($0.001/M after 25B/month), rows written ($1/M
-after 50M/month), requests, and duration. At 100k samples the whole control
-plane sits inside the included allowances — ControlDO is ~200–500 MB against a
-10 GB per-object cap and a 5 GB-month included allowance, and the lifecycle
-writes about 12M rows/month.
-
-The one thing that would *not* have been free is a status `GROUP BY` over the
-jobs table: ~100k rows read per call, and a dashboard polling job-summary on a
-timer burns the entire 25-billion-row monthly allowance by itself. So
-`job_counts` maintains per-(workflow, status) tallies by SQLite trigger, and
-`/workflows/{pk}/job-summary`, `/admin/stats` and `/admin/dispatchability` read
-those instead — a 6-row read rather than a full scan. The triggers (not
-bookkeeping at the call sites) are what make it impossible for one of the six
-status-writing statements to forget; `test/lifecycle.test.ts` re-derives the
-counts from `jobs` after every test and fails if they disagree.
-
-The other growth term is `jobs` = samples × workflow versions, measured at 225
-bytes/row, so the 10 GB per-object ceiling is ~44M job rows. Retired versions'
-jobs are archived to `archive/jobs/{workflow_pk}/*.ndjson.gz` and purged by the
-daily cron (`POST /admin/archive-retired` to do it now), which bounds the live
-table at samples × *active* versions — a permanent ~7% of one object even at 1M
-samples. `/admin/stats` reports `storage.pct_of_limit`; splitting jobs into a DO
-per workflow version (the spec's `DispatchDO`) is the answer if that ever climbs
-past ~50%, and every job write is already scoped by `workflow_pk` or `run_name`
-to make that mechanical.
-
-Still full scans, deliberately: `listRuns` and the cohort leaderboard. Both are
-bounded by run/collection count rather than sample count, so they are ~10–100×
-cheaper — worth revisiting only if the runs table gets big and something starts
-polling it hard.
+Each request that touches the database opens one `pg` `Client` through Hyperdrive, which
+pools in transaction mode (nothing in `src/` keeps session state: no named prepared
+statements, session settings, session locks, notifications or temp tables). The heaviest event route runs one transaction of about 3–6
+statements. `jobs` is the table that grows, as samples × workflow versions; the claim take
+uses `ix_jobs_pending_claim`. Worker-to-database latency is measured in M7 (#377); Smart
+Placement is the lever if it matters.
 
 ## Tunables
 
 `wrangler.jsonc` vars: `CLAIM_TTL_MINUTES` (5), `SUBMIT_BACKSTOP_HOURS` (168; code default 48),
-`LIVENESS_MINUTES` (10), `CORS_ORIGINS`. Secret `API_TOKEN` — when set, bearer
-auth is required on every mutating route except `/telemetry`, which must stay
-open because Nextflow's weblog reporter cannot send headers.
+`LIVENESS_MINUTES` (10), `CORS_ORIGINS`. Secret `API_TOKEN` — bearer auth is required on
+every mutating route except `/telemetry`, `/runs/{run}/event` and `/task-logs`, which must
+stay open because their reporters cannot send headers. While it is unset, those writes
+answer 503.

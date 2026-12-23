@@ -1,0 +1,32 @@
+/**
+ * GET /health/db (#442, #443). The HYPERDRIVE binding points at the test database
+ * (vitest.config.ts), so the 200 path runs here; the 503 path swaps in a closed port.
+ */
+import { createExecutionContext, env, SELF, waitOnExecutionContext } from "cloudflare:test";
+import { describe, expect, it } from "vitest";
+import worker from "../src/index";
+
+describe("health/db", () => {
+  for (const path of ["/api/health/db", "/health/db"]) {
+    it(`${path} answers 200 with the Alembic revision`, async () => {
+      const res = await SELF.fetch(`https://x${path}`);
+      expect(res.status).toBe(200);
+      expect(await res.json()).toEqual({ database: "ok", alembic_revision: "d4e1a7b3" });
+    });
+
+    it(`${path} answers 503 without driver detail when the database is unreachable`, async () => {
+      const ctx = createExecutionContext();
+      const hyperdrive = { connectionString: "postgresql://postgres:postgres@127.0.0.1:1/postgres" };
+      const res = await worker.fetch(new Request(`https://x${path}`), { ...env, HYPERDRIVE: hyperdrive }, ctx);
+      await waitOnExecutionContext(ctx);
+      expect(res.status).toBe(503);
+      expect(await res.json()).toEqual({ database: "error" });
+    });
+  }
+
+  it("/api/health is unchanged", async () => {
+    const res = await SELF.fetch("https://x/api/health");
+    expect(res.status).toBe(200);
+    expect(await res.json()).toEqual({ message: "App Started", status: "Healthy", database: "Connected" });
+  });
+});

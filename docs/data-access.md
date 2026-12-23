@@ -33,8 +33,11 @@ https://cmgd-public.cancerdatasci.org/
     latest.json                       {"release": "2026-10-08", ...}
     releases.json                     every release, oldest first
     <release>/
-      manifest.json                   tables, row counts, schema digests, licence
-      catalog.ducklake                read-only DuckLake catalog over the tables below
+      manifest.json                   tables: path, row count, bytes, sha256, columns and types, licence
+      croissant.json                  the same tables as Croissant 1.1 JSON-LD (MLCommons), for
+                                      dataset search and tools that read Croissant
+      cmgd.duckdb                     DuckDB database: one view per table over the Parquet below
+      views.sql, restore.sql          the same views as SQL; a local copy with a row-count check
       README.md                       table and column documentation
       tables/<table>/schema.json      columns, types, units, descriptions
       tables/<table>/files.json       data files with size, sha256, row counts
@@ -69,22 +72,17 @@ curl -sSf https://cmgd-public.cancerdatasci.org/cmgd_nextflow-2.2.1/latest.json
 ## SQL with DuckDB
 
 You need [DuckDB](https://duckdb.org) 1.5.2 or newer (CLI, Python, R, …).
-Attaching the release's catalog is instant: DuckDB fetches only the parts of the
-Parquet files a query touches.
+Attaching the release's `cmgd.duckdb` (a few hundred KB of views) is instant:
+DuckDB fetches only the parts of the Parquet files a query touches.
 
 ```sql
-INSTALL ducklake; LOAD ducklake;
 INSTALL httpfs; LOAD httpfs;
-ATTACH 'https://cmgd-public.cancerdatasci.org/cmgd_nextflow-2.2.1/2026-10-08/catalog.ducklake' AS cmgd (
-  TYPE DUCKLAKE,
-  DATA_PATH 'https://cmgd-public.cancerdatasci.org/cmgd_nextflow-2.2.1/2026-10-08/',
-  OVERRIDE_DATA_PATH,
-  READ_ONLY);
-SELECT table_name FROM duckdb_tables() WHERE database_name = 'cmgd' ORDER BY table_name;
+ATTACH 'https://cmgd-public.cancerdatasci.org/cmgd_nextflow-2.2.1/2026-10-08/cmgd.duckdb' AS cmgd;
+SELECT view_name FROM duckdb_views() WHERE database_name = 'cmgd' ORDER BY view_name;
 ```
 
-`DATA_PATH` must be the release's own URL (with `OVERRIDE_DATA_PATH`): the
-catalog stores file paths relative to it.
+Each table is a read-only view over the Parquet files listed in its `files.json`,
+by absolute URL, so the database works from anywhere, including mirrors.
 
 Studies, sample counts and mean read depth (`qc_metrics` has one row per sample):
 
@@ -120,7 +118,7 @@ ORDER BY mean_percent DESC
 LIMIT 10;
 ```
 
-Without the catalog, read one table's Parquet file directly. `files.json` lists
+Without attaching, read one table's Parquet file directly. `files.json` lists
 every file of a table; today there is one per table.
 
 ```sql
@@ -145,7 +143,7 @@ BASE = "https://cmgd-public.cancerdatasci.org"
 DATASET = "cmgd_nextflow-2.2.1"
 
 con = duckdb.connect()
-con.execute("INSTALL ducklake; LOAD ducklake; INSTALL httpfs; LOAD httpfs;")
+con.execute("INSTALL httpfs; LOAD httpfs;")
 
 
 def fetch_json(url):
@@ -154,8 +152,7 @@ def fetch_json(url):
 
 release = fetch_json(f"{BASE}/{DATASET}/latest.json")["release"]
 url = f"{BASE}/{DATASET}/{release}"
-con.execute(f"ATTACH '{url}/catalog.ducklake' AS cmgd "
-            f"(TYPE DUCKLAKE, DATA_PATH '{url}/', OVERRIDE_DATA_PATH, READ_ONLY)")
+con.execute(f"ATTACH '{url}/cmgd.duckdb' AS cmgd")
 rows = con.execute(
     "SELECT sample_key, clade_name, relative_abundance "
     "FROM cmgd.taxonomic_profile_metaphlan "
@@ -185,12 +182,10 @@ release <- jsonlite::fromJSON(paste0(base, "/", dataset, "/latest.json"))$releas
 url <- paste0(base, "/", dataset, "/", release)
 
 con <- dbConnect(duckdb())
-for (sql in c("INSTALL ducklake", "LOAD ducklake", "INSTALL httpfs", "LOAD httpfs")) {
+for (sql in c("INSTALL httpfs", "LOAD httpfs")) {
   dbExecute(con, sql)
 }
-dbExecute(con, sprintf(
-  "ATTACH '%s/catalog.ducklake' AS cmgd (TYPE DUCKLAKE, DATA_PATH '%s/', OVERRIDE_DATA_PATH, READ_ONLY)",
-  url, url))
+dbExecute(con, sprintf("ATTACH '%s/cmgd.duckdb' AS cmgd", url))
 
 study <- "ZellerG_2014"
 long <- dbGetQuery(con, "
@@ -293,11 +288,16 @@ for f in mine[:2]:
 
 ## Index files
 
-The JSON indexes this site adds to cdsci-lake's release files follow the **cmgd
+The JSON indexes this site adds to the release bundle follow the **cmgd
 index spec**, versioned by the `spec_version` each one carries (`"1.0"` today).
 A reader should check the major version: a change that breaks readers bumps it.
-This is separate from the `spec_version` of cdsci-lake's own files
-(`manifest.json`, `files.json`, `releases.json`, `latest.json`: spec 2.0).
+This is separate from `manifest.json`, which follows the shared `cdsci-publish`
+manifest contract (`manifest_version` 1, cdsci-lake ADR-0027: `release`,
+`published_at`, `git_sha`, `base_url`, `tables[]` with `path`, `row_count`,
+`bytes`, `sha256`, `columns[]`, `provenance`) plus cmgd's own fields (`dataset`,
+`release_date`, `description`, and per table `name`, `description`, `license`,
+`grain`, `primary_key`), and from `files.json`, `releases.json` and `latest.json`
+(spec 2.0, unchanged).
 
 | file | holds |
 |---|---|
@@ -313,8 +313,8 @@ URL; in the root index, relative to the site root. `url` values are absolute.
 `artifacts` lists the release's other index files with `size` and `sha256`:
 `studies/index.json` lists `genefamilies/index.json`, which lists
 `genefamilies/index.tsv`. They are there because a release's `manifest.json`
-cannot list files outside its tables yet (cdsci-lake#134); `studies/index.json`
-itself and the root `index.json` have no checksum anywhere.
+lists only its tables; `studies/index.json` itself and the root `index.json`
+have no checksum anywhere.
 
 `studies/index.json` is one file for all studies (about 1 kB per study). The
 gene-family index is split per study because it has one entry per sample.

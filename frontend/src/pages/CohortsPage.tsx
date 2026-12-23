@@ -82,13 +82,14 @@ function LeaderboardTable({
     <button
       type="button"
       onClick={() => toggle(k)}
+      aria-label={`${label}: ${sortKey === k ? `sorted ${dir === 'asc' ? 'ascending' : 'descending'}` : 'not sorted'}. Activate to sort.`}
       style={{
         font: 'inherit', background: 'transparent', border: 'none', cursor: 'pointer', padding: 0,
         fontSize: 10, color: sortKey === k ? T.text : T.muted, textTransform: 'uppercase', letterSpacing: '0.06em',
         textAlign: align, justifySelf: align === 'right' ? 'end' : 'start',
       }}
     >
-      {label}{sortKey === k ? (dir === 'asc' ? ' ↑' : ' ↓') : ''}
+      {label}<span aria-hidden="true">{sortKey === k ? (dir === 'asc' ? ' ↑' : ' ↓') : ''}</span>
     </button>
   )
 
@@ -342,6 +343,7 @@ export default function CohortsPage({ pollInterval = 30_000 }: { pollInterval?: 
   return (
     <PageWrap>
       <SectionHeader
+        level={1}
         title="Cohorts"
         sub="Workflow completion and failure breakdown for each collection"
         actions={
@@ -398,7 +400,7 @@ export default function CohortsPage({ pollInterval = 30_000 }: { pollInterval?: 
 
       <Panel>
         <div style={{ display: 'flex', alignItems: 'baseline', justifyContent: 'space-between', marginBottom: 12 }}>
-          <div style={{ fontSize: 12, fontWeight: 700, color: T.text }}>Study leaderboard</div>
+          <h2 style={{ fontSize: 12, fontWeight: 700, color: T.text }}>Study leaderboard</h2>
           <div style={{ fontSize: 11, color: T.muted }}>
             {leaderboard.length} stud{leaderboard.length === 1 ? 'y' : 'ies'} · completion in samples under the active workflow version
           </div>
@@ -410,7 +412,7 @@ export default function CohortsPage({ pollInterval = 30_000 }: { pollInterval?: 
         <>
           <Panel>
             <div style={{ display: 'flex', alignItems: 'baseline', gap: 12, marginBottom: 16 }}>
-              <div style={{ fontSize: 14, fontWeight: 700, color: T.text }}>{summary.collection_id}</div>
+              <h2 style={{ fontSize: 14, fontWeight: 700, color: T.text }}>{summary.collection_id}</h2>
               <div style={{ fontSize: 11, color: T.muted }}>{summary.label ?? summary.source}</div>
             </div>
             <div style={{ display: 'flex', gap: 14, flexWrap: 'wrap', alignItems: 'stretch' }}>
@@ -440,9 +442,9 @@ export default function CohortsPage({ pollInterval = 30_000 }: { pollInterval?: 
 
           <div style={{ display: 'grid', gridTemplateColumns: '1fr 1.4fr', gap: 18, alignItems: 'flex-start' }}>
             <Panel>
-              <div style={{ fontSize: 12, fontWeight: 700, color: T.text, marginBottom: 12 }}>
+              <h3 style={{ fontSize: 12, fontWeight: 700, color: T.text, marginBottom: 12 }}>
                 Failures by process
-              </div>
+              </h3>
               {summary.failure_by_process.length === 0 ? (
                 <div style={{ fontSize: 12, color: T.muted, padding: 14 }}>
                   No process failures reported. Per-process failures come from per-task
@@ -467,9 +469,9 @@ export default function CohortsPage({ pollInterval = 30_000 }: { pollInterval?: 
 
             <Panel>
               <div style={{ display: 'flex', alignItems: 'baseline', justifyContent: 'space-between', marginBottom: 12 }}>
-                <div style={{ fontSize: 12, fontWeight: 700, color: T.text }}>
+                <h3 style={{ fontSize: 12, fontWeight: 700, color: T.text }}>
                   {selectedProcess ? `Failed tasks · ${selectedProcess}` : 'Click a process to inspect failures'}
-                </div>
+                </h3>
                 {selectedProcess && failures !== NOT_AVAILABLE && (
                   <div style={{ fontSize: 11, color: T.muted }}>{failures.length} task{failures.length !== 1 ? 's' : ''}</div>
                 )}
