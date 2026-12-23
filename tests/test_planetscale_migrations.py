@@ -84,17 +84,29 @@ def _describe(sc, table: str) -> dict:
     }
 
 
+# The functions' source too: a trigger's definition only names its function.
+_TRIGGERS = """
+    select c.relname, t.tgname, pg_get_triggerdef(t.oid), p.prosrc
+      from pg_trigger t
+      join pg_class c on c.oid = t.tgrelid
+      join pg_proc p on p.oid = t.tgfoid
+     where not t.tgisinternal and c.relnamespace = 'public'::regnamespace
+     order by c.relname, t.tgname"""
+
+
 def test_kept_tables_match_pg_main_chain(db_asyncpg_url: str, baseline_url: str) -> None:
     main_url = _scratch_db(db_asyncpg_url, "nf_ps_pg_main")
     _alembic(main_url, "upgrade", "head", planetscale=False)
 
     described: dict[str, dict[str, dict]] = {}
+    triggers: dict[str, list[tuple]] = {}
 
     def collect(label: str):
         async def _collect(con: AsyncConnection) -> None:
             described[label] = {
                 t: await con.run_sync(lambda sc, t=t: _describe(sc, t)) for t in KEPT_TABLES
             }
+            triggers[label] = [r for r in await _all(con, _TRIGGERS) if r[0] in KEPT_TABLES]
         return _collect
 
     _with_connection(main_url, collect("main"))
@@ -121,6 +133,8 @@ def test_kept_tables_match_pg_main_chain(db_asyncpg_url: str, baseline_url: str)
         )
     for t in KEPT_TABLES:
         assert ps[t] == main[t], t
+    assert [r[1] for r in triggers["planetscale"]] == ["trg_workflows_bundle_immutable"]
+    assert triggers["planetscale"] == triggers["main"]
 
 
 def test_task_events_storage(baseline_url: str) -> None:

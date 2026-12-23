@@ -250,8 +250,9 @@ export class ControlStore {
 }
 ```
 
-Each public method that runs more than one statement owns its transaction (`tx`). Private
-helpers run inside their caller's transaction. Constants:
+Each public method that writes with more than one statement owns its transaction (`tx`).
+Private helpers run inside their caller's transaction. Multi-statement reads don't open one.
+Constants:
 `RUN_TERMINAL = ['completed','failed','expired']`,
 `JOB_INFLIGHT = ['claimed','submitted','running']`,
 `SWEEP_REASON_DEFAULT = "run completed without MARK_COMPLETE"`,
