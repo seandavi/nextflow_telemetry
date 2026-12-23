@@ -172,9 +172,11 @@ uv run nf-etl publish --registration cmgd_nextflow/2.2.1 --sync             # up
 uv run python scripts/smoke_public_data.py                     # run docs/data-access.md against the live site
 ```
 
-A build reads the registration's rows at one lake snapshot into sorted staging
-Parquet, then runs the shared `cdsci.publish` (cdsci-lake ADR-0027) over it: one
-Parquet file per table, `cmgd.duckdb` (one view per table over the release's public
+A build reads every lake input (results, `sample_xref`, the metadata views and the
+source pins) at one lake snapshot, the newest when it starts, into sorted staging
+Parquet. The completed v2 jobs are a separate HTTP read; `provenance.json` records
+the two apart, as `cmgd.lake_snapshot` and `cmgd.v2_jobs`. The build then runs the
+shared `cdsci.publish` (cdsci-lake ADR-0027) over the staged files: one Parquet file per table, `cmgd.duckdb` (one view per table over the release's public
 Parquet URLs), `views.sql`, `restore.sql` and `manifest.json` with each file's size
 and sha256. `studies/`, `genefamilies/`, `files.json`/`schema.json` per table,
 `provenance.json`, `croissant.json` (Croissant 1.1, from the manifest), `README.md`

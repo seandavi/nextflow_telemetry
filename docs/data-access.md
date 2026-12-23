@@ -43,7 +43,8 @@ https://cmgd-public.cancerdatasci.org/
       tables/<table>/files.json       data files with size, sha256, row counts
       tables/<table>/data/part-00000.parquet
       index.html                      release page: provenance, studies, files, query examples
-      provenance.json                 sources, plus a "cmgd" block: registration, pipeline runs,
+      provenance.json                 sources, plus a "cmgd" block: lake snapshot, v2 jobs read
+                                      (separate from it), registration, pipeline runs,
                                       reference databases, metadata source releases, licences
       studies/index.json              per-study downloads: studies, sample counts, files
       studies/<study>/index.html      study page: samples, metadata coverage, files
