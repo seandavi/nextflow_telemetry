@@ -42,6 +42,7 @@ def test_sample_lookups(api: httpx.Client, ns: str) -> None:
     runs = new_srr()
     sample = register_sample(api, c, runs, biosample_id=biosample)
     md5, readset_id = md5_sample_id(runs), sample["readset_id"]
+    assert readset_id and readset_id.startswith("RS."), readset_id
     assert sample["sample_id"] == md5
 
     for path in (f"samples/{md5}", f"samples/{readset_id}", f"samples/by-srr/{runs}"):

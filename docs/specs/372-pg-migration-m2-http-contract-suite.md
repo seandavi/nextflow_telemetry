@@ -64,7 +64,7 @@ suite against a local v2 on every PR, which partly covers #265.
    (`wrangler dev` on miniflare, no Cloudflare credentials, short deadlines).
    `just v2-e2e` resets and seeds the deployed Worker, which `ALLOW_RESET=false` now
    forbids (cf/STATUS.md), so it can't serve as a CI target. `v2-e2e` stays unchanged.
-4. **Three fixes to `cf/src/schemas.ts`, each where it is wrong about live v2:**
+4. **Three fixes to `cf/src/schemas.ts`, each where it is wrong about, or looser than, live v2:**
    - `ClaimedBatch.jobs[].id` is required in Zod, but v2 never sends it. Checked on
      2026-10-30 by parsing a live local claim through `S.ClaimedBatch`; the only
      error was `jobs.0.id: expected number, received undefined`. `nf-client`'s
@@ -72,7 +72,6 @@ suite against a local v2 on every PR, which partly covers #265.
    - `RunDetail` doesn't declare `task_status_counts` or `failed_tasks`. v2 always
      sends them (`control-do.ts` `getRun`), and the dashboard reads them
      (`frontend/src/types.ts` `RunDetail`, `pages/RunsPage.tsx`). Add them.
-
    - `ClaimedBatch.jobs[].metadata` is `.nullable()` in Zod, but no server sends
      null: v2's `safeJson` returns `{}` and v1's `DispatchedJob` defaults to `{}`.
      `nf-client` parses every claim with `DispatchBatchResponse`, whose
@@ -234,7 +233,7 @@ are not.
 
 Pydantic v2 (2.13.3, locked). There is one model per Zod response schema, with the
 same name and the same fields. Each class has a one-line docstring naming its Zod
-counterpart; there are no other comments. The mapping:
+counterpart; the module docstring points back to `cf/src/schemas.ts`, and there are no other comments. The mapping:
 
 | Zod | Pydantic |
 |---|---|
@@ -501,6 +500,7 @@ down to seconds for the same fixture.
 ### `cf/src/schemas.ts`
 
 - `ClaimedBatch.jobs` item: delete `id: z.number().int(),`.
+- `ClaimedBatch.jobs` item: `metadata: z.record(z.string(), z.unknown())` (drop `.nullable()`).
 - `RunDetail`: add
   `task_status_counts: z.record(z.string(), z.number().int()).describe("Per-run task outcomes from run_task_counts")`
   and
@@ -528,8 +528,8 @@ contract url="http://127.0.0.1:8787" token="contract-token":
 
 Add one `help` line for each, under "Data and dispatch". Checked on 2026-10-30:
 `wrangler dev` (wrangler 3.100.0 from `cf/package-lock.json`) starts with an empty
-`HOME` and no Cloudflare token. With `CLAIM_TTL_MINUTES:0.05` an unconfirmed claim
-went `expired` within 6 s, and with `LIVENESS_MINUTES:0.1` a run went `failed`
+`HOME` and no Cloudflare token. With `CLAIM_TTL_MINUTES:0.05` (a tighter probe than
+the `0.1` the recipe and CI use) an unconfirmed claim went `expired` within 6 s, and with `LIVENESS_MINUTES:0.1` a run went `failed`
 ("presumed dead: heartbeats stopped") within 9 s. `CATALOG_URL:` (empty) makes the
 historical routes return 501.
 
