@@ -8,6 +8,9 @@
 {% endif %}#SBATCH --job-name={{ run_name }}
 #SBATCH --output={{ log_dir }}/slurm-%j.out
 #SBATCH --signal=B:USR1@600
+#SBATCH --no-requeue
+# No requeue after node loss (#367): the control plane re-dispatches the batch under
+# a new run name, and a requeued job fails because Nextflow refuses a used one.
 
 # One template for every SLURM cluster. Cluster differences live in
 # ~/.nf_tel.env (paths, NF_TEL_MODULES, PATH) and in the client yaml

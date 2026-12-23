@@ -168,6 +168,27 @@ def test_slurm_template_gives_each_run_its_own_pipeline_checkout() -> None:
     assert script.index("NXF_ASSETS=") < script.index("nextflow run")
 
 
+def test_slurm_template_opts_out_of_requeue_after_node_fail() -> None:
+    """#367: a requeued job reuses its Nextflow run name and fails; the control plane re-dispatches instead."""
+    from pathlib import Path
+
+    from nf_client.submission import render_submission_script
+
+    tmpl = Path(__file__).resolve().parents[3] / "templates" / "submit_slurm.sh.j2"
+    ctx = {
+        "mem": "8G", "cpus": 2, "time": "1:00:00", "partition": "p", "log_dir": "/l",
+        "run_name": "r1", "sample_ids": "s", "workflow_repository": "o/r",
+        "workflow_revision": "1.0", "profile": "x,r2", "server_url": "u",
+        "weblog_url": "w", "workflow_id": "wf", "workflow_version": "1",
+        "metadata_tsv_content": "",
+    }
+    for extra in ({}, {"account": "a", "qos": "q"}):
+        lines = render_submission_script(tmpl, {**ctx, **extra}).splitlines()
+        # sbatch stops reading directives at the first command.
+        first_command = next(i for i, line in enumerate(lines) if line.strip() and not line.startswith("#"))
+        assert "#SBATCH --no-requeue" in lines[:first_command]
+
+
 def test_slurm_template_keeps_the_wrapper_qos_off_the_tasks() -> None:
     """#269: Alpine's cpu-long qos rejects jobs of 24 h or less, so tasks must not inherit it."""
     from pathlib import Path
