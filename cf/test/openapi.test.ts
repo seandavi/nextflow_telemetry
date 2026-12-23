@@ -20,6 +20,8 @@ describe("openapi", () => {
     expect(doc.openapi).toMatch(/^3\.1/);
     expect(doc.components.securitySchemes.bearer.scheme).toBe("bearer");
     expect(doc.info.title).toBe("nf_telemetry v2");
+    // The token-exempt writes (authExempt) and the fail-closed 503.
+    for (const s of ["/telemetry", "/runs/{run}/event", "/task-logs", "503"]) expect(doc.info.description).toContain(s);
   });
 
   it("documents every route in the router", async () => {

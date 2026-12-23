@@ -14,6 +14,10 @@ import { normalizeRuns } from "./readset";
 const iso = z.string().describe("ISO-8601 UTC timestamp");
 const isoNull = iso.nullable();
 
+export const INT4_MAX = 2147483647;
+/** An integer Postgres can take as `int`. A larger one would fail the query (500) instead of the request (422). */
+export const Int4 = z.number().int().min(-2147483648).max(INT4_MAX);
+
 // ---------------------------------------------------------------- requests
 
 export const ClaimRequest = z.object({
@@ -89,8 +93,8 @@ export const CloseRunRequest = z.object({ run_name: z.string() });
 
 export const JobPriorityRequest = z.object({
   collection_id: z.string().min(1),
-  priority: z.number().int().min(-2147483648).max(2147483647),
-  workflow_pk: z.number().int().nullish(),
+  priority: Int4,
+  workflow_pk: Int4.nullish(),
 });
 
 // --------------------------------------------------------------- responses
@@ -507,9 +511,6 @@ export const SubmissionRequest = z.object({
   method: z.literal("ena_accession").default("ena_accession"),
   dry_run: z.boolean().default(false).describe("Preview only: counts, no writes, empty submission_id"),
 });
-
-/** An id Postgres can take as `int`. A larger one would fail the query (500) instead of the request (422). */
-export const Int4 = z.number().int().min(-2147483648).max(2147483647);
 
 /** Strict: `{}` requeues everything, so a misspelled filter must not be dropped. */
 export const RequeueDeadLetterRequest = z.strictObject({

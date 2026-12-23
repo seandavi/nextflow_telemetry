@@ -49,7 +49,7 @@
     // POST /admin/reset truncates the control tables and the R2 prefixes. Off in
     // production; the route fails closed on any value but "true", so removing the
     // var is also safe. Enable on a staging deploy with
-    // `wrangler deploy --var ALLOW_RESET:true`. The test suite sets its own
+    // `wrangler deploy --env staging --var ALLOW_RESET:true`. The test suite sets its own
     // ALLOW_RESET=true in vitest.config.ts.
     "ALLOW_RESET": "false"
   },

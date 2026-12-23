@@ -42,6 +42,7 @@ Path = base + `/api` + router-prefix + route.
 - `GET  /stats` — global counts
 - `POST /requeue-dead-letter` — move DLQ jobs back to pending
 - `POST /reset-running` — force running→pending (recovery)
+- `POST /job-priority` — set the claim priority of a collection's pending jobs
 - `POST /expire-stale-runs?older_than_hours=2.0` — close zombie runs, sweep their jobs
 - `POST /close-run` — close a single run by name
 
@@ -82,7 +83,7 @@ Everything above is **GET / read-only** and safe to poll on a schedule. These
 **mutate dispatch state** and must never fire in an unattended report —
 gate them behind a human:
 `POST /api/admin/reconcile-jobs`, `/reset-running`, `/requeue-dead-letter`,
-`/expire-stale-runs`, `/close-run`, and all `PATCH /api/workflows/*`.
+`/expire-stale-runs`, `/close-run`, `/job-priority`, and all `PATCH /api/workflows/*`.
 
 ## Quick recipes
 
