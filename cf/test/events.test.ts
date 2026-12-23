@@ -161,3 +161,48 @@ describe("GET /metrics/processes/running", () => {
     expect([res.total_running, res.total_queued]).toEqual([1, 1]);
   });
 });
+
+describe("GET /metrics/samples/running", () => {
+  it("lists in-flight samples of running runs with their current process", async () => {
+    const { run_name: a, jobs } = await freshRun(3);
+    const b = ((await (await post("/api/dispatch/batch", { limit: 1 })).json()) as any).run_name;
+    await weblog(a, "started");
+    const sample = jobs[0].sample_id;
+    const readset = (await sql(`select readset_id from samples where sample_id = $1`, [sample]))[0].readset_id;
+    const t = (task_id: number, process: string, tag: string | null) => ({
+      trace: trace(task_id, { process, tag, name: `${process} (${tag})`, status: "RUNNING" }),
+    });
+    // Two concurrent tasks for one sample, tagged with its readset id: the later start is current.
+    await weblog(a, "process_started", t(1, "ev:FASTP", readset));
+    await new Promise((r) => setTimeout(r, 10));
+    await weblog(a, "process_started", t(2, "ev:KRAKEN", readset));
+    // A finished task and a submitted-only task are not in flight; an untagged task has no sample.
+    for (const e of ["process_started", "process_completed"]) await weblog(a, e, t(3, "ev:DONE", sample));
+    await weblog(a, "process_submitted", t(4, "ev:QUEUED", sample));
+    await weblog(a, "process_started", t(5, "ev:GLOBAL", null));
+    // Run b is only claimed, so it isn't running.
+    await weblog(b, "process_started", t(1, "ev:FASTP", "ev1"));
+
+    const res = (await (await get("/api/metrics/samples/running")).json()) as any;
+    expect(res.total_samples).toBe(1);
+    expect(res.samples).toHaveLength(1);
+    const s = res.samples[0];
+    expect(s).toMatchObject({
+      sample_id: sample,
+      tag: readset,
+      run_name: a,
+      run_id: "nf-uuid-1",
+      workflow_id: WF.workflow_id,
+      workflow_version: WF.version,
+      current_process: "ev:KRAKEN",
+    });
+    expect(s.run_started_at).toBeTruthy();
+    expect(s.processes.map((p: any) => p.process)).toEqual(["ev:KRAKEN", "ev:FASTP"]);
+    expect(s.current_process_started_at).toBe(s.processes[0].started_at);
+  });
+
+  it("is empty when nothing is running", async () => {
+    await resetDb();
+    expect(await (await get("/api/metrics/samples/running")).json()).toMatchObject({ total_samples: 0, samples: [] });
+  });
+});

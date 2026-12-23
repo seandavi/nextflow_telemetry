@@ -9,6 +9,7 @@ import DataTable, { Column } from '../components/DataTable'
 import Badge, { BadgeVariant } from '../components/Badge'
 import Panel from '../components/Panel'
 import PageWrap from '../components/PageWrap'
+import RunningSamplesPanel from '../components/RunningSamplesPanel'
 import type { RunListItem, RunDetail } from '../types'
 
 // Map the server-derived run classification to a badge colour.
@@ -157,7 +158,20 @@ function RunDrawer({ runName, onClose }: { runName: string; onClose: () => void 
 
 export default function RunsPage({ pollInterval = 30_000 }: { pollInterval?: number }) {
   const [runs, setRuns] = useState<RunListItem[]>([])
-  const [selected, setSelected] = useState<string | null>(null)
+  // ?run_name= deep-links a run's detail, e.g. from the running-samples panel.
+  const [selected, setSelectedState] = useState<string | null>(
+    () => new URLSearchParams(window.location.search).get('run_name'))
+  const setSelected = (run: string | null) => {
+    setSelectedState(run)
+    const p = new URLSearchParams(window.location.search)
+    if (run) p.set('run_name', run); else p.delete('run_name')
+    const qs = p.toString()
+    history.replaceState(null, '', `${window.location.pathname}${qs ? `?${qs}` : ''}`)
+  }
+  const openRun = (run: string) => {
+    setSelected(run)
+    document.getElementById('run-detail')?.scrollIntoView({ behavior: 'smooth', block: 'start' })
+  }
   const { tick, refresh, lastUpdated } = usePoll(pollInterval)
 
   useEffect(() => {
@@ -206,6 +220,11 @@ export default function RunsPage({ pollInterval = 30_000 }: { pollInterval?: num
           sub="wrapper-failed / ended-no-log / stalled" accent={attention ? T.red : T.muted} />
       </div>
 
+      <div style={{ marginBottom: 16 }}>
+        <RunningSamplesPanel tick={tick} onSelectRun={openRun} />
+      </div>
+
+      <div id="run-detail" style={{ scrollMarginTop: 16 }} />
       {selected && <div style={{ marginBottom: 16 }}><RunDrawer runName={selected} onClose={() => setSelected(null)} /></div>}
 
       <Panel>

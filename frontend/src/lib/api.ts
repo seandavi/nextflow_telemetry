@@ -12,6 +12,7 @@ import type {
   TasksResponse,
   TaskLogsResponse,
   RunningProcessesResponse,
+  RunningSamplesResponse,
   DispatchBatchResponse,
   ReconcileResult,
   RequeueResult,
@@ -121,6 +122,7 @@ export const api = {
 
   metrics: {
     running:    () => get<RunningProcessesResponse>('/metrics/processes/running'),
+    runningSamples: () => get<RunningSamplesResponse>('/metrics/samples/running'),
     summary:    (f: MetricsFilters = {}) => get<ProcessSummaryResponse>(`/metrics/processes/summary${metricsParams(f)}`),
     failures:   (f: MetricsFilters = {}) => get<ProcessFailuresResponse>(`/metrics/processes/failures${metricsParams(f)}`),
     retries:    (f: MetricsFilters = {}) => get<ProcessRetriesResponse>(`/metrics/processes/retries${metricsParams(f)}`),

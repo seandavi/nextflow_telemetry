@@ -231,6 +231,33 @@ export interface RunningProcessesResponse {
   by_process: RunningProcessRow[]
 }
 
+export interface RunningSampleProcess {
+  process: string
+  task_name: string | null
+  started_at: string
+}
+
+/** One (run, sample) with a task in flight, from GET /metrics/samples/running. */
+export interface RunningSample {
+  sample_id: string
+  /** The task tag as Nextflow sent it: the sample_id, or the readset_id for readset-keyed workflows. */
+  tag: string
+  run_name: string
+  run_id: string | null
+  workflow_id: string | null
+  workflow_version: string | null
+  run_started_at: string | null
+  current_process: string
+  current_process_started_at: string
+  processes: RunningSampleProcess[]
+}
+
+export interface RunningSamplesResponse {
+  generated_at_utc: string
+  total_samples: number
+  samples: RunningSample[]
+}
+
 export interface DispatchedJob {
   sample_id: string
 }

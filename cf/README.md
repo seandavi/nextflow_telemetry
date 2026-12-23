@@ -216,6 +216,7 @@ no-op on an already-closed run.
 | `/submissions`, `/submissions/{id}` | full (ENA lookup in the Worker, one transaction, no write-through; #445) |
 | `/admin/{reconcile-jobs,reset-running,close-run,dead-letter,requeue-dead-letter,job-priority,dispatchability,stats}` | full; `dead-letter` is a GET with `workflow_pk`, `collection` and `resolved` filters, and `requeue-dead-letter` takes optional `workflow_pk`, `collection` and `job_ids` (no body requeues everything) |
 | `/metrics/processes/running` | full (reads `task_events` of the runs with `status = 'running'`) |
+| `/metrics/samples/running` | full (in-flight tasks of running runs, grouped per sample with its current process; #15/#16) |
 | `/admin/export` | full, reads the frozen `ControlDO`/`SinkDO` (the M8 `v2_import` source) |
 | `/admin/archive-retired` | full: archives retired versions' jobs to `archive/jobs/<pk>/` (also the `0 6 * * *` Cron Trigger) |
 | `/dispatch/requeue-expired`, `/admin/expire-stale-runs`, `/admin/heartbeat-watchdog` | **deprecated no-ops** — expiry is the `* * * * *` Cron Trigger. v1-shaped success bodies + `Deprecation: true`. |

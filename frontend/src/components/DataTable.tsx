@@ -13,10 +13,12 @@ interface Props<Row> {
   columns: Column<Row>[]
   rows: Row[]
   emptyMsg?: string
+  /** Makes rows clickable (pointer cursor) and calls back with the clicked row. */
+  onRowClick?: (row: Row) => void
 }
 
 export default function DataTable<Row extends object>({
-  columns, rows, emptyMsg = 'No data',
+  columns, rows, emptyMsg = 'No data', onRowClick,
 }: Props<Row>) {
   return (
     <div style={{ overflowX: 'auto' }}>
@@ -43,7 +45,8 @@ export default function DataTable<Row extends object>({
           )}
           {rows.map((row, i) => (
             <tr key={i}
-              style={{ borderBottom: `1px solid ${T.border}` }}
+              style={{ borderBottom: `1px solid ${T.border}`, cursor: onRowClick ? 'pointer' : undefined }}
+              onClick={onRowClick ? () => onRowClick(row) : undefined}
               onMouseEnter={e => (e.currentTarget.style.background = T.elevated)}
               onMouseLeave={e => (e.currentTarget.style.background = 'transparent')}
             >

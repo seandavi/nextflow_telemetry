@@ -289,6 +289,31 @@ export const RunningProcesses = z.looseObject({
   by_process: z.array(z.looseObject({ process: z.string() })),
 });
 
+export const RunningSampleProcess = z.looseObject({
+  process: z.string(),
+  task_name: z.string().nullable(),
+  started_at: iso,
+});
+
+export const RunningSample = z.looseObject({
+  sample_id: z.string(),
+  tag: z.string(),
+  run_name: z.string(),
+  run_id: z.string().nullable(),
+  workflow_id: z.string().nullable(),
+  workflow_version: z.string().nullable(),
+  run_started_at: iso.nullable(),
+  current_process: z.string(),
+  current_process_started_at: iso,
+  processes: z.array(RunningSampleProcess),
+});
+
+export const RunningSamples = z.looseObject({
+  generated_at_utc: iso,
+  total_samples: z.number().int(),
+  samples: z.array(RunningSample),
+});
+
 export const TaskLogs = z.object({
   run_name: z.string(),
   task_hash: z.string(),

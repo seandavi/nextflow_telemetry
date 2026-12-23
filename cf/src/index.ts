@@ -473,6 +473,10 @@ api.get("/metrics/processes/running", describeRoute({ summary: "In-flight proces
   return c.json({ generated_at_utc: new Date().toISOString(), ...(await (await store(c)).runningProcesses()) });
 });
 
+api.get("/metrics/samples/running", describeRoute({ summary: "In-flight samples of running runs and the process each is executing", tags: ["metrics"], responses: { "200": { description: "OK", content: { "application/json": { schema: resolver(S.RunningSamples) } } } } }), async (c) => {
+  return c.json({ generated_at_utc: new Date().toISOString(), ...(await (await store(c)).runningSamples()) });
+});
+
 const rankedFilter = (limitDefault: number, limitMax: number) => (q: Record<string, string>) => ({
   minSamples: intParam(q, "min_samples", 5, 1),
   limit: intParam(q, "limit", limitDefault, 1, limitMax),

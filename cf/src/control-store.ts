@@ -96,6 +96,30 @@ const RUNNING_PROCESSES_SQL = `
   having count(*) filter (where not completed) > 0
    order by process`;
 
+/**
+ * One row per in-flight task (started, not completed) of a running run that carries a sample
+ * tag, with the tag resolved to the run's job: tasks are tagged with the sample_id, or the
+ * readset_id for readset-keyed workflows. An unresolved tag is kept as the sample id.
+ */
+const RUNNING_SAMPLE_TASKS_SQL = `
+  with t as (
+    select te.run_name, te.sample_id as tag, te.process,
+           max(te.name)                                         as task_name,
+           max(te.utc_time) filter (where te.event = 'process_started') as started_at,
+           bool_or(te.event = 'process_completed')              as completed
+      from task_events te join runs r on r.run_name = te.run_name
+     where r.status = 'running' and te.sample_id is not null
+     group by te.run_name, te.task_id, te.sample_id, te.process)
+  select t.run_name, r.run_id, r.workflow_id, r.workflow_version, r.started_at as run_started_at,
+         t.tag, coalesce(j.sample_id, t.tag) as sample_id, t.process, t.task_name, t.started_at
+    from t join runs r on r.run_name = t.run_name
+    left join lateral (
+          select j.sample_id from jobs j left join samples s on s.sample_id = j.sample_id
+           where j.run_name = t.run_name and (j.sample_id = t.tag or s.readset_id = t.tag)
+           order by (j.sample_id = t.tag) desc limit 1) j on true
+   where t.started_at is not null and not t.completed
+   order by t.run_name, sample_id, t.started_at desc, t.process`;
+
 /** Tables /admin/reset empties, with the row counts it reports. */
 const RESET_TABLES = ["task_events", "dead_letter", "jobs", "runs", "collection_samples", "collections",
   "readset_runs", "samples", "workflows", "daemons", "submissions", "deadline_sweep"];
@@ -1236,6 +1260,38 @@ export class ControlStore {
       total_queued: by_process.reduce((a, r) => a + (r.queued as number), 0),
       by_process,
     };
+  }
+
+  /**
+   * GET /metrics/samples/running: the samples of running runs with a task in flight, one entry
+   * per (run, sample). `current_process` is the most recently started of its in-flight tasks;
+   * `processes` lists them all, newest first, since a sample can run several at once.
+   */
+  async runningSamples() {
+    const samples = new Map<string, Row>();
+    for (const r of await this.rows(RUNNING_SAMPLE_TASKS_SQL)) {
+      const key = JSON.stringify([r.run_name, r.sample_id]);
+      let s = samples.get(key);
+      if (!s) {
+        s = {
+          sample_id: r.sample_id,
+          tag: r.tag,
+          run_name: r.run_name,
+          run_id: r.run_id,
+          workflow_id: r.workflow_id,
+          workflow_version: r.workflow_version,
+          run_started_at: r.run_started_at,
+          // Rows arrive newest start first within a (run, sample).
+          current_process: r.process,
+          current_process_started_at: r.started_at,
+          processes: [],
+        };
+        samples.set(key, s);
+      }
+      (s.processes as Row[]).push({ process: r.process, task_name: r.task_name, started_at: r.started_at });
+    }
+    const list = [...samples.values()];
+    return { total_samples: list.length, samples: list };
   }
 
   async listCohorts(): Promise<Row[]> {
