@@ -22,15 +22,15 @@ export function eta(t: CompletionTimelineResponse): Eta | null {
 export const STALL_RATIO = 0.5
 
 /**
+ * Fires only when a pending job is over 24 h old: work registered an hour ago on a drained queue is not a stall.
  * `slowed`: the rolling 24 h fell below half of the 24 h before.
- * `stopped`: nothing completed in 48 h, and a pending job is over 24 h old, so a study
- * registered an hour ago on an idle system is not a stall.
+ * `stopped`: nothing completed in 48 h.
  */
 export function stall(t: CompletionTimelineResponse): 'slowed' | 'stopped' | null {
-  if (t.pending === 0) return null
+  if (t.pending === 0 || !t.oldest_pending_at) return null
+  if (Date.parse(t.generated_at_utc) - Date.parse(t.oldest_pending_at) <= DAY_MS) return null
   if (t.completed_last_24h < t.completed_prior_24h * STALL_RATIO) return 'slowed'
-  if (t.completed_last_24h > 0 || t.completed_prior_24h > 0 || !t.oldest_pending_at) return null
-  return Date.parse(t.generated_at_utc) - Date.parse(t.oldest_pending_at) > DAY_MS ? 'stopped' : null
+  return t.completed_last_24h === 0 && t.completed_prior_24h === 0 ? 'stopped' : null
 }
 
 /** "~7 days"; under two days in hours. */

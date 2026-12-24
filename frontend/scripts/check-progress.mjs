@@ -34,7 +34,9 @@ assert.equal(stalled(23, 48), 'slowed')
 assert.equal(stalled(0, 48), 'slowed')
 assert.equal(stalled(5, 0), null, 'work that has resumed')
 assert.equal(stalled(0, 0), 'stopped', 'a long stall keeps alerting')
-assert.equal(stalled(0, 0, { oldest_pending_at: ago(0.5) }), null, 'work registered on an idle system')
+for (const [last, prior] of [[0, 0], [0, 48], [4, 100]]) {
+  assert.equal(stalled(last, prior, { oldest_pending_at: ago(0.5) }), null, `work registered after the queue drained: ${last}/${prior}`)
+}
 for (const prior of [0, 48]) assert.equal(stalled(0, prior, { pending: 0 }), null, 'no alert without pending work')
 
 // --- Overview ---
