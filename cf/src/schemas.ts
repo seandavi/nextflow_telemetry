@@ -568,7 +568,11 @@ export const Submission = z.looseObject({
   samples_added: z.number().int().nullable(),
   samples_existing: z.number().int().nullable(),
   error: z.string().nullable(),
+  metadata_: z.record(z.string(), z.unknown()).nullable(),
   created_at: iso,
+  source_snapshot_source_id: z.string().nullable().describe("Metadata source snapshot this came from; the three source_snapshot_* are all set or all null"),
+  source_snapshot_asset_id: z.string().nullable(),
+  source_snapshot_version: z.string().nullable(),
 });
 
 export const DeadLetterItem = z.looseObject({
