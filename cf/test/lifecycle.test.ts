@@ -623,6 +623,52 @@ describe("run classification", () => {
     expect(classifyRun({ status: "running", submitted_at: old, last_heartbeat_at: old })).toBe("stalled");
   });
 
+  it("counts every matching run by classification, whatever the page", async () => {
+    await resetDb();
+    // status, wrapper exit code, minutes since submit, minutes since heartbeat, log uploaded
+    const runs: [string, number | null, number, number | null, boolean][] = [
+      ["submitted", null, 5000, null, false], // queued
+      ["running", null, 60, 1, false], // active
+      ["running", null, 60, 2, false], // active
+      ["running", null, 60, 30, false], // stalled
+      ["running", null, 60, 90, false], // stalled
+      ["running", null, 60, null, false], // stalled: no heartbeat, submitted long ago
+      ["running", null, 1, null, false], // active: no heartbeat, just submitted
+      ["completed", 0, 60, 30, true],
+      ["completed", null, 60, 30, true],
+      ["failed", null, 60, 30, true],
+      ["failed", 0, 60, 30, false], // ended-no-log
+      ["failed", 1, 60, 30, true], // wrapper-failed
+      ["running", 137, 60, 1, false], // wrapper-failed
+    ];
+    for (const [i, [status, exit, submitted, heartbeat, log]] of runs.entries()) {
+      await sql(
+        `insert into runs (run_name, workflow_id, status, wrapper_exit_code, claimed_at, submitted_at, last_heartbeat_at, nextflow_log_uploaded_at, completed_at)
+         values ($1, $2, $3::text, $4, now() - $5::int * interval '1 minute', now() - $5::int * interval '1 minute',
+                 now() - $6::int * interval '1 minute', case when $7::boolean then now() end,
+                 case when $3::text in ('completed', 'failed') then now() end)`,
+        [`cc-${i}`, i % 2 ? "odd" : "even", status, exit, submitted, heartbeat, log],
+      );
+    }
+    const list = async (query: string) => S.RunList.parse(await (await get(`/api/runs?${query}`)).json());
+    const all = await list("limit=500");
+    expect(all.total).toBe(runs.length);
+    expect(all.classification_counts).toEqual({
+      queued: 1, active: 3, stalled: 3, completed: 2, failed: 1, "ended-no-log": 1, "wrapper-failed": 2,
+    });
+
+    const page = await list("limit=2&offset=4");
+    expect([page.total, page.runs.length]).toEqual([runs.length, 2]);
+    expect(page.classification_counts).toEqual(all.classification_counts);
+
+    // Filters narrow the counts and the total together, and agree with the rows.
+    const odd = await list("limit=500&workflow_id=odd");
+    const tally: Record<string, number> = {};
+    for (const r of odd.runs) tally[r.classification] = (tally[r.classification] ?? 0) + 1;
+    expect(odd.total).toBe(6);
+    expect(odd.classification_counts).toEqual(tally);
+  });
+
 });
 
 describe("reconcile at scale", () => {

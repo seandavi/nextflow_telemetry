@@ -10,6 +10,7 @@ import Input from '../components/Input'
 import DataTable from '../components/DataTable'
 import Panel from '../components/Panel'
 import PageWrap from '../components/PageWrap'
+import Pager from '../components/Pager'
 import RefreshButton from '../components/RefreshButton'
 import type { SampleResponse } from '../types'
 
@@ -104,7 +105,6 @@ export default function SamplesPage({ pollInterval = 30_000 }: { pollInterval?: 
     api.samples.collectionFacets().then(setFacets).catch(console.error)
   }, [tick])
 
-  const totalPages = Math.max(1, Math.ceil(total / PAGE_SIZE))
   const rows = items
 
   const handleSearch = useCallback((v: string) => {
@@ -187,29 +187,7 @@ export default function SamplesPage({ pollInterval = 30_000 }: { pollInterval?: 
           ]}
           rows={rows}
         />
-        <div style={{
-          display: 'flex', justifyContent: 'space-between', alignItems: 'center',
-          padding: '12px 16px', borderTop: `1px solid ${T.border}`,
-        }}>
-          <span style={{ fontSize: 12, color: T.muted }}>
-            Showing{' '}
-            <span style={{ color: T.text, fontFamily: 'DM Mono, monospace' }}>
-              {total === 0 ? 0 : (page * PAGE_SIZE + 1).toLocaleString()}–{Math.min((page + 1) * PAGE_SIZE, total).toLocaleString()}
-            </span>{' '}of{' '}
-            <span style={{ color: T.text, fontFamily: 'DM Mono, monospace' }}>
-              {total.toLocaleString()}
-            </span>
-          </span>
-          <div style={{ display: 'flex', gap: 6, alignItems: 'center' }}>
-            <Btn variant="ghost" small disabled={page === 0} onClick={() => setPage(0)}>«</Btn>
-            <Btn variant="ghost" small disabled={page === 0} onClick={() => setPage(p => p - 1)}>‹ Prev</Btn>
-            <span style={{ fontSize: 12, color: T.muted, padding: '0 8px', fontFamily: 'DM Mono, monospace' }}>
-              {page + 1} / {totalPages.toLocaleString()}
-            </span>
-            <Btn variant="ghost" small disabled={page >= totalPages - 1} onClick={() => setPage(p => p + 1)}>Next ›</Btn>
-            <Btn variant="ghost" small disabled={page >= totalPages - 1} onClick={() => setPage(totalPages - 1)}>»</Btn>
-          </div>
-        </div>
+        <Pager page={page} pageSize={PAGE_SIZE} total={total} onPage={setPage} />
       </Panel>
 
       {showForm && (

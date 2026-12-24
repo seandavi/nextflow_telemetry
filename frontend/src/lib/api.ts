@@ -161,11 +161,12 @@ export const api = {
   },
 
   runs: {
-    list: (opts: { status?: string; workflowId?: string; limit?: number } = {}) => {
+    list: (opts: { status?: string; workflowId?: string; limit?: number; offset?: number } = {}) => {
       const p = new URLSearchParams()
       if (opts.status) p.set('status', opts.status)
       if (opts.workflowId) p.set('workflow_id', opts.workflowId)
       if (opts.limit) p.set('limit', String(opts.limit))
+      if (opts.offset) p.set('offset', String(opts.offset))
       const qs = p.toString()
       return get<RunsListResponse>(`/runs${qs ? `?${qs}` : ''}`)
     },
@@ -182,11 +183,12 @@ export const api = {
       const q = p.toString()
       return get<CohortSummaryResponse>(`/cohorts/${encodeURIComponent(collectionId)}/summary${q ? `?${q}` : ''}`)
     },
-    failures: (collectionId: string, process: string, opts: { workflowId?: string; workflowVersion?: string; limit?: number } = {}) => {
+    failures: (collectionId: string, process: string, opts: { workflowId?: string; workflowVersion?: string; limit?: number; offset?: number } = {}) => {
       const p = new URLSearchParams({ process })
       if (opts.workflowId)      p.set('workflow_id',      opts.workflowId)
       if (opts.workflowVersion) p.set('workflow_version', opts.workflowVersion)
       if (opts.limit != null)   p.set('limit',            String(opts.limit))
+      if (opts.offset)          p.set('offset',           String(opts.offset))
       return get<CohortFailuresResponse>(`/cohorts/${encodeURIComponent(collectionId)}/failures?${p}`)
     },
   },
