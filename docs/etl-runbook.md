@@ -159,6 +159,8 @@ snapshot per `--batch-size` (500) samples, so after a failure run it again and i
 carries on. A sample with an unreadable or missing file is logged and counted, and
 the command exits 1. Samples whose file has no rows (or whose step was skipped) are
 counted as `no_rows` and read again by every run. Don't run two backfills of one table at once.
+`--limit N` is for a trial run, not for working in chunks: it always takes the first N
+samples without a row, which can be the same `no_rows` or failing ones every time.
 
 **Backfill before publishing.** A release doesn't check for this: samples not filled
 yet look like samples with no rows. The table is ready when a dry run reports
