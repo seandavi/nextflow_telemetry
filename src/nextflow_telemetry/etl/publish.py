@@ -188,6 +188,16 @@ _TABLES: dict[str, tuple[str, str, tuple[str, ...]]] = {
         "HUMAnN pathway coverage.",
         "one row per sample, pathway and stratum (NULL = community total)",
         ("sample_key", "humann_bundle", "pathway", "stratum")),
+    "baqlava_vgb": (
+        "BAQLaVa v1.2.0-devel viral profiles: abundance per viral genome bin (VGB) in RPK "
+        "(reads per kilobase), unnormalized, so not comparable with MetaPhlAn's percentages. "
+        "The value is BAQLaVa's total line: the larger of its nucleotide and translated "
+        "estimates, not their sum. Input is only the full-depth reads HUMAnN's nucleotide "
+        "search left unaligned, so reads in bacterial pangenomes (prophages included) aren't "
+        "counted. BAQLaVa's database has no version: it is what `baqlava_database --download` "
+        "fetched. A sample in which BAQLaVa reported no VGB has no rows.",
+        "one row per sample and VGB",
+        ("sample_key", "vgb")),
     SAMPLES_TABLE: (
         "One row per sample in the release: the join hub from readset id to run "
         "accessions, BioSample and BioProject, with the pipeline version that produced it.",
@@ -266,6 +276,9 @@ _COLUMNS: dict[str, tuple[str, str | None]] = {
     "pathway": ("HUMAnN pathway (or UNMAPPED / UNINTEGRATED).", None),
     "stratum": ("Contributing taxon; NULL for the community total.", None),
     "abundance": ("HUMAnN abundance, unnormalized.", "bundle units (3.9 RPK, 4.x CPM)"),
+    "vgb": ("BAQLaVa viral genome bin (VGB_…).", None),
+    "reference_species": ("Reference species BAQLaVa names for the VGB; the VGB id itself when "
+                          "it has none.", None),
     "run_accessions": ("Semicolon-separated INSDC run accessions of the readset.", None),
     "biosample": ("INSDC BioSample accession(s), semicolon-separated (NULL if not yet known).",
                   None),
@@ -302,6 +315,19 @@ _COLUMNS: dict[str, tuple[str, str | None]] = {
     "loaded_at": ("When the release was loaded into the lake (UTC).", None),
     "pinned": ("Whether this is the release the metadata tables read.", None),
 }
+
+
+# Where a table's column means something else than ``_COLUMNS`` says.
+_TABLE_COLUMNS: dict[tuple[str, str], tuple[str, str | None]] = {
+    ("baqlava_vgb", "abundance"): (
+        "BAQLaVa total abundance of the VGB, unnormalized; not a percentage.",
+        "RPK (reads per kilobase)"),
+}
+
+
+def column_info(table: str, column: str) -> tuple[str, str | None]:
+    """(description, units) of a published table's column."""
+    return _TABLE_COLUMNS.get((table, column)) or _COLUMNS[column]
 
 
 def dataset_id(workflow_id: str, version: str) -> str:
@@ -346,8 +372,8 @@ def table_contract(table: str, columns: dict[str, str] | None = None) -> TableCo
         temporal_model=TemporalModel.UPSERT_LATEST_SNAPSHOT,
         owner="curatedMetagenomicData", license=LICENSES.get(table, CMGD_DATA_LICENSE),
         sort_by=_sort_by(table, cols),
-        columns=tuple(ColumnContract(name=c, arrow_type=_ARROW[t], description=_COLUMNS[c][0],
-                                     nullable=True, units=_COLUMNS[c][1])
+        columns=tuple(ColumnContract(name=c, arrow_type=_ARROW[t], description=column_info(table, c)[0],
+                                     nullable=True, units=column_info(table, c)[1])
                       for c, t in cols.items()),
     )
 

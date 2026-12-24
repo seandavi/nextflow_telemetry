@@ -9,6 +9,8 @@ every registration with an OutputSpec is processed, narrowed by ``--workflow`` /
   nf-etl --workflow W --version V parse --sample K  dry-run: per-table row counts (no lake)
   nf-etl ingest  [--limit N] [--batch-size 500]     ingest pending completed samples
   nf-etl tick    [--threshold 500]                  ingest iff backlog >= threshold or age fallback
+  nf-etl backfill --registration W/V --table T [--dry-run]
+                                                    fill one new table for samples already in the lake
   nf-etl volumes                                    measured sizes + extrapolations (markdown)
   nf-etl publish --registration W/V [--out DIR]     build a public release into the local store
   nf-etl publish --registration W/V --sync          upload the built dataset to r2:cmgd-public
@@ -120,10 +122,32 @@ def cmd_parse(a) -> None:
     counts: dict[str, int] = defaultdict(int)
     for spec in specs:
         for p in ([prefix] if not spec.branched else [f"{prefix}/{b}" for b in BRANCHES]):
-            data = source.fetch(p, spec.subpath)
+            data = source.fetch(p, spec.path(a.sample))
             if data:
                 counts[spec.table] += 1 if spec.indexed else sum(1 for _ in spec.parser(data))
     print(json.dumps({"prefix": prefix, **counts}))
+
+
+def cmd_backfill(a) -> None:
+    """Fill one new table for the samples of a registration that are already in the lake
+    (``engine.backfill``). --dry-run opens the lake read-only."""
+    from cdsci.lake import lake_connect  # type: ignore[import-untyped]
+
+    workflow_id, version = publish.parse_registration(a.registration)
+    with httpx.Client(timeout=60) as client:
+        reg = next((r for r in v2.registrations(client)
+                    if (r.workflow_id, r.version) == (workflow_id, version)), None)
+    if reg is None:
+        raise SystemExit(f"{a.registration}: not registered in v2")
+    con = lake_connect(read_only=True) if a.dry_run else lake.connect()
+    try:
+        summary = engine.backfill(con, reg, a.table, a.limit, a.batch_size, a.dry_run)
+    finally:
+        con.close()
+    print(f"{_label(reg)}: {json.dumps(summary)}")
+    if failed := summary["failed"] + summary["skipped_unpublished"]:
+        raise SystemExit(f"{failed} sample(s) not read: unreadable, missing or unpublished "
+                         "outputs; the next run tries them again")
 
 
 def cmd_volumes(a) -> None:
@@ -257,6 +281,13 @@ def main(argv: list[str] | None = None) -> None:
                         help="samples per lake write (one ops run, one snapshot)")
     pr = sub.add_parser("parse")
     pr.add_argument("--sample", required=True)
+    bf = sub.add_parser("backfill", help="fill one new table for samples already in the lake")
+    bf.add_argument("--registration", required=True, help="<workflow_id>/<version>")
+    bf.add_argument("--table", required=True, help="lake.cmgd table one of its specs writes")
+    bf.add_argument("--limit", type=int, default=None, help="try only the first N samples")
+    bf.add_argument("--batch-size", type=int, default=engine.BATCH_SIZE,
+                    help="samples per lake write (one ops run, one snapshot)")
+    bf.add_argument("--dry-run", action="store_true", help="read and count, write nothing")
     sub.add_parser("volumes")
     pub = sub.add_parser("publish", help="public release of one registration (docs/data-access.md)")
     pub.add_argument("--registration", required=True, help="<workflow_id>/<version>")
@@ -309,7 +340,7 @@ def main(argv: list[str] | None = None) -> None:
 
     a = p.parse_args(argv)
     {"status": cmd_status, "ingest": cmd_ingest, "tick": cmd_tick, "parse": cmd_parse,
-     "volumes": cmd_volumes, "publish": cmd_publish, "bucketed": cmd_bucketed,
+     "backfill": cmd_backfill, "volumes": cmd_volumes, "publish": cmd_publish, "bucketed": cmd_bucketed,
      "mirror": cmd_mirror,
      "deliver": cmd_deliver}[a.cmd](a)
 
