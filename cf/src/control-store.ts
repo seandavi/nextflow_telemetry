@@ -18,6 +18,7 @@
  * clock is only used to classify rows it has just read.
  */
 import type { Client } from "pg";
+import { COMPLETION_TIMELINE_SQL, completionTimeline, type TimelineGroup } from "./completion-timeline";
 import { pgFloat, pgInt, pgJson, pgText, pgTime, tx } from "./db";
 import { canonicalJson, normalizeRuns, readsetIdForRuns } from "./readset";
 import type { Env } from "./types";
@@ -1347,6 +1348,13 @@ export class ControlStore {
       runs_by_status: await byStatus(`select status, count(*) as n from runs group by status`),
       dead_letter_unresolved: (await this.first(`select count(*) as n from dead_letter where resolved_at is null`))!.n,
     };
+  }
+
+  /** Jobs completed and jobs left per UTC day under the active workflow versions (#117). */
+  async completionTimeline(windowDays: number) {
+    const now = new Date();
+    const groups = await this.rows(COMPLETION_TIMELINE_SQL, [now.toISOString(), windowDays]);
+    return completionTimeline(groups as TimelineGroup[], now, windowDays);
   }
 
   /** Pending work on active workflows that no live daemon is configured to claim. */

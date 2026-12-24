@@ -259,6 +259,33 @@ class Stats(Loose):
     storage: dict[str, float] | None = None
 
 
+class CompletionTimelineRow(Loose):
+    """Zod `CompletionTimeline.rows` item."""
+
+    bucket_start: Iso
+    completed: int
+    cumulative_completed: int
+    remaining: int
+
+
+class CompletionTimeline(Loose):
+    """Zod `CompletionTimeline`."""
+
+    generated_at_utc: Iso
+    bucket: Literal["day"]
+    window_days: int
+    total: int
+    completed: int
+    failed: int
+    pending: int
+    in_flight: int
+    completed_last_24h: int
+    completed_prior_24h: int
+    completed_last_7d: int
+    oldest_pending_at: Iso | None
+    rows: list[CompletionTimelineRow]
+
+
 class RunningProcess(Loose):
     """Zod `RunningProcesses.by_process` item."""
 

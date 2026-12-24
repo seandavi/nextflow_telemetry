@@ -557,6 +557,16 @@ function bad(message: string): never {
 }
 
 // ====================================================================
+// jobs
+// ====================================================================
+
+api.get("/jobs/completion-timeline", describeRoute({ summary: "Jobs completed and jobs left per UTC day, active workflow versions only (?window_days=30, 1–365)", tags: ["jobs"], responses: { "200": { description: "OK", content: { "application/json": { schema: resolver(S.CompletionTimeline) } } }, "422": { description: "bucket is not 'day'" } } }), async (c) => {
+  if ((c.req.query("bucket") || "day") !== "day") return c.json({ detail: "bucket must be 'day'" }, 422);
+  const windowDays = clamp(num(c.req.query("window_days") || undefined, 30), 1, 365);
+  return c.json(await (await store(c)).completionTimeline(windowDays));
+});
+
+// ====================================================================
 // submissions
 // ====================================================================
 

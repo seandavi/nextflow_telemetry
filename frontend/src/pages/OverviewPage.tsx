@@ -1,11 +1,13 @@
-import { useState, useEffect } from 'react'
+import { useState, useEffect, type ReactNode } from 'react'
 import { T } from '../tokens'
 import { usePoll, fmtUpdated } from '../lib/usePoll'
 import { fmtNum, fmtPct } from '../lib/format'
 import { exitLabel } from '../lib/legibility'
 import { api, unless501, NOT_AVAILABLE, type NotAvailableValue } from '../lib/api'
+import { stall } from '../lib/progress'
 import { useStudies } from '../lib/useStudies'
 import StudyHeadline from '../components/StudyHeadline'
+import BurndownPanel from '../components/BurndownPanel'
 import KPICard from '../components/KPICard'
 import SectionHeader from '../components/SectionHeader'
 import DataTable from '../components/DataTable'
@@ -16,18 +18,44 @@ import PageWrap from '../components/PageWrap'
 import NotAvailable from '../components/NotAvailable'
 import RefreshButton from '../components/RefreshButton'
 import { levelAbove } from '../lib/a11y'
-import type { ProcessSummaryResponse, RunningProcessesResponse, RunningProcessRow, TopFailureRow, TopRetryRow, TopFailureExitCodeRow, DispatchabilityResult } from '../types'
+import type { CompletionTimelineResponse, ProcessSummaryResponse, RunningProcessesResponse, RunningProcessRow, TopFailureRow, TopRetryRow, TopFailureExitCodeRow, DispatchabilityResult } from '../types'
 
-function StuckWorkBanner({ data }: { data: DispatchabilityResult }) {
-  if (!data.stuck.length) return null
+// The timeline reads the whole jobs table and changes by the day, so it is polled less often than the rest.
+const TIMELINE_POLL_MS = 5 * 60_000
+
+function AlertBanner({ title, children }: { title: string; children: ReactNode }) {
   return (
     <div style={{
       background: 'rgba(245,101,101,0.12)', border: `1px solid ${T.red}`,
       borderRadius: 8, padding: '12px 16px', marginBottom: 16,
     }}>
       <div style={{ color: T.red, fontWeight: 700, fontSize: 14, marginBottom: 4 }}>
-        <span aria-hidden="true">⚠ </span>{fmtNum(data.stuck_pending_total)} pending job{data.stuck_pending_total === 1 ? '' : 's'} with no active daemon to claim them
+        <span aria-hidden="true">⚠ </span>{title}
       </div>
+      {children}
+    </div>
+  )
+}
+
+function StallBanner({ data }: { data: CompletionTimelineResponse }) {
+  const kind = stall(data)
+  if (!kind) return null
+  const pending = `${fmtNum(data.pending)} job${data.pending === 1 ? ' is' : 's are'} pending`
+  return (
+    <AlertBanner title={kind === 'stopped' ? 'No jobs completed in the last 48 hours' : 'Job completions fell by more than half'}>
+      <div style={{ color: T.text, fontSize: 13, lineHeight: 1.6 }}>
+        {kind === 'stopped'
+          ? `${pending}, the oldest for more than a day.`
+          : `${fmtNum(data.completed_last_24h)} completed in the last 24 hours, ${fmtNum(data.completed_prior_24h)} in the 24 hours before. ${pending}.`}
+      </div>
+    </AlertBanner>
+  )
+}
+
+function StuckWorkBanner({ data }: { data: DispatchabilityResult }) {
+  if (!data.stuck.length) return null
+  return (
+    <AlertBanner title={`${fmtNum(data.stuck_pending_total)} pending job${data.stuck_pending_total === 1 ? '' : 's'} with no active daemon to claim them`}>
       <div style={{ color: T.text, fontSize: 13, lineHeight: 1.6 }}>
         {data.active_daemons} active daemon{data.active_daemons === 1 ? '' : 's'} heartbeating.
         These active workflows have pending work that nothing will pick up — usually a stopped daemon
@@ -39,7 +67,7 @@ function StuckWorkBanner({ data }: { data: DispatchabilityResult }) {
           <li key={s.workflow_pk}>{s.workflow_id} — {fmtNum(s.pending)} pending</li>
         ))}
       </ul>
-    </div>
+    </AlertBanner>
   )
 }
 
@@ -109,6 +137,15 @@ export default function OverviewPage({ pollInterval = 30_000 }: { pollInterval?:
   const [dispatchability, setDispatchability] = useState<DispatchabilityResult | null>(null)
   const { tick, refresh, lastUpdated } = usePoll(pollInterval)
   const studies = useStudies(tick)
+  const [timeline, setTimeline] = useState<CompletionTimelineResponse | null>(null)
+  const [timelineFailed, setTimelineFailed] = useState(false)
+  const { tick: timelineTick, refresh: refreshTimeline } = usePoll(Math.max(pollInterval, TIMELINE_POLL_MS))
+
+  useEffect(() => {
+    api.jobs.completionTimeline()
+      .then(t => { setTimeline(t); setTimelineFailed(false) })
+      .catch(e => { console.error(e); setTimelineFailed(true) })
+  }, [timelineTick])
 
   useEffect(() => {
     unless501(api.metrics.summary({ windowDays: 30 })).then(setSummary).catch(console.error)
@@ -125,12 +162,26 @@ export default function OverviewPage({ pollInterval = 30_000 }: { pollInterval?:
     )
   }
 
+  const alerts = (
+    <>
+      {dispatchability && <StuckWorkBanner data={dispatchability} />}
+      {timeline && <StallBanner data={timeline} />}
+    </>
+  )
+  const burndown = (
+    <>
+      {timelineFailed && <div role="status" style={{ fontSize: 12, color: T.amber }}>Job completions per day could not be loaded{timeline ? '; showing the last ones' : ''}.</div>}
+      {timeline && <BurndownPanel data={timeline} />}
+    </>
+  )
+
   if (summary === NOT_AVAILABLE) {
     return (
       <PageWrap>
         <h1 className="sr-only">Overview</h1>
-        {dispatchability && <StuckWorkBanner data={dispatchability} />}
+        {alerts}
         <StudyHeadline s={studies} />
+        {burndown}
         <Panel>
           <SectionHeader title="Process Execution" sub={fmtUpdated(lastUpdated)} />
           <NotAvailable what="Task completions, failures, exit codes and retries" />
@@ -151,15 +202,16 @@ export default function OverviewPage({ pollInterval = 30_000 }: { pollInterval?:
   return (
     <PageWrap>
       <h1 className="sr-only">Overview</h1>
-      {dispatchability && <StuckWorkBanner data={dispatchability} />}
+      {alerts}
       <StudyHeadline s={studies} />
+      {burndown}
       <div>
         <SectionHeader title="Process Execution"
           sub={`Last ${summary.window_days ?? 30} days · ${fmtNum(c.process_completed_rows)} task completions`}
           actions={
             <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
               {lastUpdated && <span style={{ fontSize: 11, color: T.muted }}>{fmtUpdated(lastUpdated)}</span>}
-              <RefreshButton onClick={refresh} />
+              <RefreshButton onClick={() => { refresh(); refreshTimeline() }} />
             </div>
           }
         />
