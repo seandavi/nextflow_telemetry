@@ -68,6 +68,10 @@ def test_release_with_metadata_tables(tmp_path):
             tables["metadata_sources"]["row_count"]) == (n, n, 2 * n, 1, 3)
     assert [(c["name"], c["type"]) for c in tables["metadata_comparison"]["columns"]][-2:] == [
         ("n_olm_only", "BIGINT"), ("agreement", "DOUBLE")]
+    for t in ("sample_metadata_cmd", "sample_metadata_olm", "sample_metadata_harmonized"):  # #412
+        schema = json.loads((rdir / "tables" / t / "schema.json").read_text())
+        value = next(c for c in schema["columns"] if c["name"] == "value")
+        assert "`field`" in value["description"] and "MetaPhlAn" not in value["description"]
     olm = duckdb.sql(f"SELECT * FROM read_parquet('{rdir}/tables/sample_metadata_olm/data/part-00000.parquet')")
     assert "evidence_quote" not in olm.columns
     assert {r[0] for r in olm.select("release").fetchall()} == {"R2026.25"}
