@@ -16,8 +16,10 @@ import asyncio
 import json as _json
 import os
 import re
+import signal
 import socket
 import subprocess
+import threading
 import time
 from pathlib import Path
 
@@ -38,6 +40,10 @@ def _client_version() -> str | None:
 
 
 _NF_CLIENT_VERSION = _client_version()
+
+# Longest a stopping daemon waits for its last heartbeat. deploy_clients.sh starts
+# the new daemon 3 s after killing the old one, so don't outlive that.
+_STOP_SECONDS = 3
 
 from .client import JobClient
 from .config import ClientConfig
@@ -266,6 +272,7 @@ def daemon(
 
     cfg = ClientConfig.from_yaml(config)
     run_number = 0
+    active = 0
 
     hostname = socket.gethostname()
     agent_id = hostname
@@ -276,6 +283,31 @@ def daemon(
             asyncio.run(_heartbeat(cfg, agent_id, active, status))
         except Exception as e:
             typer.echo(f"  WARN: heartbeat failed (API unreachable?): {e}", err=True)
+
+    def _stop(signum: int, _frame: object) -> None:
+        """Report "stopped", so a quick restart gets a new started_at (#209), then die of *signum*.
+
+        Dying here rather than raising leaves a running nextflow or sbatch child alone.
+        """
+        try:
+            # The kernel enforces the limit: a stuck DNS lookup or lock can't outlast it.
+            signal.signal(signal.SIGALRM, signal.SIG_DFL)
+            signal.alarm(_STOP_SECONDS)
+            # A hangup can deliver SIGHUP more than once.
+            for s in (signal.SIGTERM, signal.SIGHUP):
+                signal.signal(s, signal.SIG_IGN)
+            # In a thread because the main one may be inside asyncio.run already.
+            beat = threading.Thread(target=_safe_heartbeat, args=(cfg, active, "stopped"), daemon=True)
+            beat.start()
+            beat.join()
+        finally:
+            signal.signal(signum, signal.SIG_DFL)
+            os.kill(os.getpid(), signum)
+
+    # `tmux kill-session` (deploy-clients, the watchdog) arrives as SIGHUP.
+    for s in (signal.SIGTERM, signal.SIGHUP):
+        if signal.getsignal(s) != signal.SIG_IGN:  # keep nohup working
+            signal.signal(s, _stop)
 
     typer.echo(
         f"Daemon started — mode={cfg.submission.mode} batch_size={batch_size if batch_size > 0 else cfg.dispatch.batch_size}"
