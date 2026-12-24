@@ -159,6 +159,7 @@ class JobListItem(Loose):
     sample_key: str | None
     status: str
     completed_at: datetime | None
+    failure_reason: str | None
     sample_id: str | None
     readset_id: str | None
     ncbi_accession: str | None

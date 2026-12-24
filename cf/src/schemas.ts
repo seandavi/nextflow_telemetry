@@ -154,6 +154,7 @@ export const JobListItem = z.looseObject({
   sample_key: z.string().describe("The id the job was dispatched and published under"),
   status: z.string(),
   completed_at: iso.nullable(),
+  failure_reason: z.string().nullable().describe("Why the job failed; null unless its last run failed it"),
   sample_id: z.string().nullable(),
   readset_id: z.string().nullable(),
   ncbi_accession: z.string().nullable(),

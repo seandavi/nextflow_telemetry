@@ -37,7 +37,8 @@ unattended run. Cluster-side detail (`sacct`/`squeue`) needs SSH — see
 signal-vs-noise rules below, prints a report, and exits `0`=GREEN / `1`=ATTENTION
 (a regression signal fired) / `2`=API unreachable — the natural hook for an LLM
 deep-dive. Stdlib only. Beyond the API sweep it reports every active registration's
-completions per 6h and ETA, live runs older than 18h, and, with one read-only ssh
+completions per 6h and ETA, unresolved dead letters by collection (flag: `--dlq-pct`,
+3% of the collection's jobs), live runs older than 18h, and, with one read-only ssh
 per cluster (`--clusters`, `--no-ssh` to skip), queue waits (flag: 24h median over
 60 min) and each live run's `.nextflow.log`: more MARK_COMPLETE lines than the
 server has completed = lost weblog events (#350), log idle over 60 min = possible
