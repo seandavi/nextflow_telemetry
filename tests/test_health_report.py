@@ -1,0 +1,82 @@
+"""Test how the fleet health report classifies metaphlan failures (#295)."""
+from __future__ import annotations
+
+import argparse
+import importlib.util
+from pathlib import Path
+from urllib.parse import parse_qs, urlsplit
+
+import pytest
+
+_path = Path(__file__).resolve().parent.parent / ".claude/skills/cmgd-triage/scripts/health_report.py"
+_spec = importlib.util.spec_from_file_location("health_report", _path)
+mod = importlib.util.module_from_spec(_spec)
+_spec.loader.exec_module(mod)
+
+PROC = "metaphlan_unknown_viruses_lists_full"
+
+
+def assess(monkeypatch, failures):
+    """Run the workflow section over (exit_code, error_action, attempt) failures, newest first."""
+    signatures: dict[tuple, int] = {}
+    for code, action, _ in failures:
+        signatures[code, action] = signatures.get((code, action), 0) + 1
+
+    def fake_get(api, path, timeout=30):
+        url = urlsplit(path)
+        q = parse_qs(url.query)
+        if url.path.endswith("/job-summary"):
+            return {"completed": 0, "total": 0, "completion_pct": 0, "running": 0,
+                    "pending": 0, "failed": 0, "dead_letter": 0}
+        if url.path.endswith("/failure-signatures"):
+            return {"rows": [{"process": PROC, "exit_code": c, "error_action": a, "failures": n}
+                             for (c, a), n in signatures.items()]}
+        if url.path.endswith("/processes/tasks"):
+            assert q["process"] == [PROC]
+            offset, limit = int(q.get("offset", ["0"])[0]), int(q["limit"][0])
+            return {"rows": [{"exit_code": c, "attempt": n}
+                             for c, _, n in failures[offset:offset + limit]]}
+        if url.path.endswith("/jobs"):
+            return {"items": []}
+        return {}
+
+    monkeypatch.setattr(mod, "get", fake_get)
+    r = mod.Report()
+    args = argparse.Namespace(api="", version=None, window_hours=24, dlq_pct=3.0,
+                              fail_pct=8.0, min_unknown=10)
+    workflow = {"id": 7, "workflow_id": "cmgd", "version": "2.3.0", "revision": "x"}
+    mod.workflow_section(r, args, [workflow], "cmgd")
+    return r
+
+
+@pytest.mark.parametrize("code", ["137", "138", "139", "140"])
+def test_first_attempt_oom_is_noise_beside_retried_exit_1(monkeypatch, code):
+    r = assess(monkeypatch, [("1", "RETRY", 2), (code, "RETRY", 1)])
+    assert r.verdict() == "GREEN"
+    assert any("1 attempt-1 OOMs" in n for n in r.notes)
+
+
+def test_retried_oom_is_flagged_even_behind_a_full_page_of_exit_1(monkeypatch):
+    r = assess(monkeypatch, [("1", "RETRY", 1)] * 500 + [("137", "RETRY", 2)])
+    assert [a for a in r.attention if "memory scaling" in a] == [
+        f"{PROC}: 1 OOM failures include retries (attempts [2]) — memory scaling not keeping up"]
+
+
+def test_exit_1_cluster_is_flagged_once_and_not_as_oom(monkeypatch):
+    # 9 + 5: neither action reaches the threshold of 10 alone
+    r = assess(monkeypatch, [("1", "RETRY", 1)] * 9 + [("1", "IGNORE", 3)] * 5)
+    assert len(r.attention) == 1
+    assert f"{PROC}: 14 failures with exit 1 — not OOM" in r.attention[0]
+    assert r.notes == []
+
+
+def test_a_few_exit_1_failures_are_a_note(monkeypatch):
+    r = assess(monkeypatch, [("1", "RETRY", 2)] * 6 + [("1", "IGNORE", 3)] * 3)
+    assert r.verdict() == "GREEN"
+    assert not any("OOM" in n for n in r.notes)
+
+
+def test_metaphlan_task_with_no_exit_code_is_an_abort_not_oom(monkeypatch):
+    r = assess(monkeypatch, [("2147483647", None, 2)])
+    assert r.verdict() == "GREEN"
+    assert "killed/aborted" in r.notes[0]

@@ -99,6 +99,9 @@ At 100k scale a few % of tasks fail-and-recover every hour. These are **normal**
   Memory scales `N.GB * task.attempt`, so the retry gets more RAM and succeeds.
   **Healthy iff the failures are attempt-1 only** (check the `attempt` field). Page
   only if attempt-2+ failures appear (scaling not keeping up) or its DLQ grows.
+  Exit 1 is **not** OOM: `no reads longer than 70 bp` repeats on every retry and
+  the sample can dead-letter without a profile (#299). `health_report.py` flags 10
+  or more of these per process (`--min-unknown`).
 - **fasterq_dump exit 3 (SRA/ENA download).** Interrupted read download; retried,
   then per-sample `ignore`. Persistently-undownloadable accessions exhaust job
   retries → land in the **DLQ**. That's a *data* problem (withdrawn/embargoed
