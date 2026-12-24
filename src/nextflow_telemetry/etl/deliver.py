@@ -591,8 +591,9 @@ def metadata(samples: list[tuple[str, str, str | None, str | None]], olm: bool =
     """Metadata per sample (``samples``: (study_name, readset_id, ';'-joined runs,
     BioSample)) from the pinned source releases, as a release reads them (``publish``):
     cMD curation with its ``sample_metadata_cmd`` query and, with ``olm``, Olm's values
-    for the samples cMD hasn't curated. Empty, with a warning, when the lake isn't
-    reachable: metadata is optional here."""
+    for the samples cMD hasn't curated. Metadata is optional here: a source without a
+    pin, or an Olm read that fails, is left out with a warning, and everything is when
+    the lake isn't reachable."""
     try:
         from cdsci.lake import lake_connect  # type: ignore[import-untyped]
 
@@ -600,21 +601,29 @@ def metadata(samples: list[tuple[str, str, str | None, str | None]], olm: bool =
         try:
             sid = con.sql("SELECT max(snapshot_id) FROM lake.snapshots()").fetchone()[0]
             sources = {r["source"]: r for r in publish._source_releases(con, sid)}
-            con.execute("CREATE TEMP TABLE deliver_samples "
-                        "(study_name VARCHAR, sample_key VARCHAR, readset_id VARCHAR)")
-            con.executemany("INSERT INTO deliver_samples VALUES (?, ?, ?)",
-                            [(study, k, k) for study, k, _, _ in samples])
-            sql = publish._meta_select(publish.META_TABLES["sample_metadata_cmd"][1], sid,
-                                       "deliver_samples")
             cmd: dict[str, dict[str, set]] = defaultdict(lambda: defaultdict(set))
-            for key, name, value in con.sql(
-                    f"SELECT sample_key, source_field, value_raw FROM ({sql})").fetchall():
-                if value not in (None, ""):
-                    cmd[key][name].add(value)
+            if "cmd" in sources:
+                con.execute("CREATE TEMP TABLE deliver_samples "
+                            "(study_name VARCHAR, sample_key VARCHAR, readset_id VARCHAR)")
+                con.executemany("INSERT INTO deliver_samples VALUES (?, ?, ?)",
+                                [(study, k, k) for study, k, _, _ in samples])
+                sql = publish._meta_select(publish.META_TABLES["sample_metadata_cmd"][1], sid,
+                                           "deliver_samples")
+                for key, name, value in con.sql(
+                        f"SELECT sample_key, source_field, value_raw FROM ({sql})").fetchall():
+                    if value not in (None, ""):
+                        cmd[key][name].add(value)
+            else:
+                print("warning: no cMD metadata (no pinned release in lake.cmgd_meta)",
+                      file=sys.stderr)
             olm_values: dict[str, dict[str, str]] = {}
             if olm and "olm" in sources:
-                olm_values = olm_metadata(con, sid, sources["olm"]["release"],
-                                          [(k, runs, bs) for _, k, runs, bs in samples if k not in cmd])
+                try:
+                    olm_values = olm_metadata(
+                        con, sid, sources["olm"]["release"],
+                        [(k, runs, bs) for _, k, runs, bs in samples if k not in cmd])
+                except Exception as e:  # noqa: BLE001 -- keep the cMD values already read
+                    print(f"warning: no Olm metadata (lake.cmgd_meta: {e})", file=sys.stderr)
             elif olm:
                 print("warning: no Olm metadata (no pinned release in lake.cmgd_meta)",
                       file=sys.stderr)

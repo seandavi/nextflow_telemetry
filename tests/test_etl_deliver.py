@@ -7,12 +7,14 @@ import gzip
 import hashlib
 import json
 import tarfile
+import zipfile
 from datetime import date
 
 import pytest
 
 from nextflow_telemetry.etl import deliver, parsers, publish, source
 from nextflow_telemetry.etl.v2 import Registration
+from nextflow_telemetry.meta import store
 
 REG = Registration(7, "cmgd_mpa4.2", "2.3.0", {"metaphlan_profile": "mpa4.2.6_vJan26"}, "2.3.2",
                    "https://github.com/seandavi/curatedMetagenomicsNextflow")
@@ -346,9 +348,8 @@ OLM_ITEMS = [{**_item("RS.a", "completed", "S1"), "biosample_id": "SAMN1"},  # b
 
 
 @pytest.fixture
-def meta_lake(tmp_path, monkeypatch):
-    """``lake.cmgd_meta`` with two Olm releases (R1 pinned) and two cMD commits (abc
-    pinned); returns ``connect()``, which is also what ``deliver`` opens."""
+def lake(tmp_path, monkeypatch):
+    """An empty local lake; returns ``connect()``, which is also what ``deliver`` opens."""
     import cdsci.lake
 
     settings = cdsci.lake.Settings(lake_backend="local", storage_base_uri=f"file://{tmp_path}/lake")
@@ -357,7 +358,19 @@ def meta_lake(tmp_path, monkeypatch):
     def connect(read_only=False):
         return real(settings, read_only=read_only)
 
-    con = connect()
+    monkeypatch.setattr(store, "get_settings", lambda: settings)
+    monkeypatch.setattr(cdsci.lake, "lake_connect", connect)
+    monkeypatch.setattr(source, "locate", lambda w, v, k: f"r2:x/{k}")
+    monkeypatch.setattr(source, "fetch", lambda prefix, sub: _manifest(prefix.rsplit("/", 1)[1], "c1")
+                        if sub == "manifest.json" else None)
+    return connect
+
+
+@pytest.fixture
+def meta_lake(lake):
+    """``lake.cmgd_meta`` with two Olm releases (R1 pinned) and two cMD commits (abc
+    pinned); returns ``connect()``."""
+    con = lake()
     con.execute(f"CREATE SCHEMA {M}")
     con.execute(f"""CREATE TABLE {M}.source_releases AS SELECT source, release, package_version, doi, license,
         'https://example.org/' || release || '.zip' AS url, 'sha-' || release AS sha256, now() AS loaded_at, pinned
@@ -377,11 +390,7 @@ def meta_lake(tmp_path, monkeypatch):
         NULL::VARCHAR AS value_unit, NULL::VARCHAR AS value_ontology, 'c' AS curator
         FROM (VALUES ('abc', 'cmd-old'), ('def', 'cmd-new')) t(release, value)""")
     con.close()
-    monkeypatch.setattr(cdsci.lake, "lake_connect", connect)
-    monkeypatch.setattr(source, "locate", lambda w, v, k: f"r2:x/{k}")
-    monkeypatch.setattr(source, "fetch", lambda prefix, sub: _manifest(prefix.rsplit("/", 1)[1], "c1")
-                        if sub == "manifest.json" else None)
-    return connect
+    return lake
 
 
 def _pin(con, **pins):
@@ -461,6 +470,85 @@ def test_unreachable_lake_means_no_metadata_and_no_attribution(tmp_path, meta_la
     assert not [c for c in samples["RS.a"] if c.startswith("olm_") or c == "disease"]
     assert "**not included**" in readme and "Microbiome Repo" not in readme + methods_md
     assert "lake down" in capsys.readouterr().err
+
+
+def test_olm_read_failure_keeps_cmd_metadata(tmp_path, meta_lake, capsys):
+    con = meta_lake()
+    con.execute(f"ALTER TABLE {M}.olm_samples_wide DROP COLUMN release_retired")
+    con.close()
+    samples, readme, methods_md = _olm_build(tmp_path / "out")
+    assert samples["RS.g"]["disease"] == "cmd-old" and "cMD curation commit abc" in readme
+    assert "olm_health_condition" not in samples["RS.a"]
+    assert "Microbiome Repo" not in readme + methods_md
+    assert "no Olm metadata" in capsys.readouterr().err
+
+
+def _olm_zip(path, values, matched=True):
+    """An Olm data package of release R1: ``values`` is {sample_key: health_condition};
+    without ``matched``, no value has its determination."""
+    import duckdb
+
+    rows = ", ".join(f"('{k}', '{v}')" for k, v in values.items())
+    v = f"(VALUES {rows}) t(sample_key, health_condition)"
+    tables = {
+        "gut_studies.parquet": "SELECT 'PRJ1' AS study_accession",
+        "gut_runs.parquet": f"SELECT 'SRR' || sample_key AS run_accession, sample_key FROM {v}",
+        "gut_sample_metadata_wide.parquet":
+            "SELECT sample_key, 'PRJ1' AS study_accession, sample_key AS biosample_accession, "
+            "NULL::VARCHAR AS release_retired, health_condition, 0.9 AS health_condition__confidence, "
+            f"'R1' AS health_condition__route FROM {v}",
+        "gut_sample_determinations.parquet":
+            f"SELECT sample_key, 'health_condition' AS field_name, '{'R1' if matched else 'R9'}' AS route, "
+            f"'parser' AS determined_by, 'biosample' AS evidence_source, NULL::VARCHAR AS release_retired FROM {v}",
+        "gut_sandpiper_sample_summary.parquet": f"SELECT sample_key FROM {v}"}
+    version = {"release_id": "R1", "package_version": "1.0.0", "tables": {}}
+    with zipfile.ZipFile(path, "w") as z, duckdb.connect() as con:
+        for name, sql in tables.items():
+            f = path.with_name(name)
+            con.execute(f"COPY ({sql}) TO '{f}' (FORMAT parquet)")
+            version["tables"][name] = {"sha256": hashlib.sha256(f.read_bytes()).hexdigest(),
+                                       "rows": 1 if name == "gut_studies.parquet" else len(values)}
+            z.write(f, name)
+        z.writestr("VERSION.json", json.dumps(version))
+    return str(path)
+
+
+def _load_olm(src):
+    con = store.connect()
+    try:
+        store.load_olm(con, src)
+    finally:
+        con.close()
+
+
+def test_olm_only_lake_and_a_rejected_reload_of_its_release(tmp_path, lake):
+    """Olm is delivered from a lake with no cMD release or views, and loading another
+    zip as the same release changes neither the values nor their attribution."""
+    good = _olm_zip(tmp_path / "good.zip", {"SAMN1": "healthy"})
+    sha = hashlib.sha256((tmp_path / "good.zip").read_bytes()).hexdigest()
+    _load_olm(good)
+
+    def check(out):
+        samples, readme, _ = _olm_build(tmp_path / "out" / out)
+        assert samples["RS.a"]["olm_health_condition"] == "healthy"
+        assert f"good.zip, sha256 `{sha}`" in readme and "**not included**" in readme
+
+    check("before")
+    for name, matched in (("unmatched.zip", False), ("valid.zip", True)):
+        with pytest.raises(ValueError, match="already loaded"):
+            _load_olm(_olm_zip(tmp_path / name, {"SAMN1": "IBD"}, matched))
+        check(name)
+    _load_olm(good)  # the recorded zip still reloads
+    check("reloaded")
+
+
+def test_failed_first_olm_load_leaves_nothing_in_the_release_loaded_next(tmp_path, lake):
+    with pytest.raises(ValueError, match="not 1:1"):
+        _load_olm(_olm_zip(tmp_path / "bad.zip", {"SAMN1": "IBD", "SRRb": "stale"}, matched=False))
+    _load_olm(_olm_zip(tmp_path / "good.zip", {"SAMN1": "healthy"}))
+    samples, _, _ = _olm_build(tmp_path / "out")
+    assert samples["RS.a"]["olm_health_condition"] == "healthy"
+    assert samples["RS.b"]["olm_health_condition"] == ""
 
 
 def test_record_delivery_replaces_same_day_row(tmp_path):

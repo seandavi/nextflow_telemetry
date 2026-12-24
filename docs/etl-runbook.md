@@ -246,4 +246,5 @@ uv run nf-meta views                     # seeds + views; views are DDL, so this
 
 Reloading a release is a no-op: the ops run reports `idempotent`. The first
 release of a source is pinned. A later release is loaded alongside it and
-stays unpinned unless you pass `--pin`.
+stays unpinned unless you pass `--pin`. An Olm release already loaded from one zip
+is refused from a different one, before anything is written.
