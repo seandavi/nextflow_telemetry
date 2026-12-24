@@ -19,6 +19,7 @@ from __future__ import annotations
 
 import json
 import tempfile
+from collections.abc import Collection
 
 import duckdb
 from cdsci.lake import Settings, get_settings, lake_connect, ops  # type: ignore[import-untyped]
@@ -28,7 +29,7 @@ SCHEMA = "cmgd"
 SOURCE = ops.Source(
     name="cmgd", lake_schema=SCHEMA,
     description="curatedMetagenomicData pipeline outputs (MetaPhlAn, Bracken, resistome, "
-                "QC, markers, HUMAnN pathways) per v2 registration; gene families indexed",
+                "QC, markers, HUMAnN pathways, BAQLaVa viral bins) per v2 registration; gene families indexed",
     cadence="15-min tick", distribution="cmgd-raw", license="CC0-1.0",
 )
 
@@ -71,6 +72,10 @@ SCHEMAS: dict[str, dict[str, str]] = {
                              "abundance": "DOUBLE"},
     "humann_pathcoverage": {**_HUMANN, "pathway": "VARCHAR", "stratum": "VARCHAR",
                             "coverage": "DOUBLE"},
+    # BAQLaVa total per viral genome bin, in RPK (not a percentage). Full-depth reads
+    # only. A sample whose profile lists no VGB has no row.
+    "baqlava_vgb": {**_ID, "vgb": "VARCHAR", "reference_species": "VARCHAR",
+                    "abundance": "DOUBLE"},
     # Gene families stay in cmgd-raw as per-sample downloads (#228); this is
     # their index (#229): key is the object key in the bucket, size (bytes) and
     # sha256 (hex) the object's, rows its parsed row count (what the file would
@@ -89,6 +94,7 @@ _FEATURE = {
     "taxonomic_profile_metaphlan": "clade_name", "taxonomic_profile_bracken": "clade_name",
     "resistome": "gene", "marker_abundance": "marker_name", "marker_presence": "marker_name",
     "humann_pathabundance": "pathway", "humann_pathcoverage": "pathway",
+    "baqlava_vgb": "vgb",
 }
 
 
@@ -124,6 +130,23 @@ def ingested_keys(con: duckdb.DuckDBPyConnection, workflow_id: str, version: str
         [workflow_id, version]).fetchall()}
 
 
+def samples_without(con: duckdb.DuckDBPyConnection, workflow_id: str, version: str,
+                    table: str) -> list[dict]:
+    """The ids of a registration's ingested samples that have no row in ``table``, by
+    sample key. All of them if the lake doesn't have the table yet (a read-only
+    connection doesn't create it)."""
+    exists = con.execute(
+        "SELECT 1 FROM duckdb_tables() WHERE database_name = 'lake' AND schema_name = ? "
+        "AND table_name = ?", [SCHEMA, table]).fetchall()
+    has_row = (f"AND sample_key NOT IN (SELECT sample_key FROM lake.{SCHEMA}.{table} "
+               "WHERE workflow_id = $w AND version = $v)") if exists else ""
+    cols = ("sample_key", "sample_id", "readset_id", "study_name")
+    return [dict(zip(cols, r)) for r in con.execute(
+        f"SELECT {', '.join(cols)} FROM lake.{SCHEMA}.qc_metrics "
+        f"WHERE workflow_id = $w AND version = $v {has_row} ORDER BY sample_key",
+        {"w": workflow_id, "v": version}).fetchall()]
+
+
 def stage(con: duckdb.DuckDBPyConnection, table: str, rows: list[dict]) -> None:
     """Append rows to a temp staging table (spills to disk, unlike Python lists).
 
@@ -143,18 +166,19 @@ def stage(con: duckdb.DuckDBPyConnection, table: str, rows: list[dict]) -> None:
 
 
 def write_batch(con: duckdb.DuckDBPyConnection, run: ops.Run, workflow_id: str, version: str,
-                replace_keys: list[str]) -> dict[str, int]:
-    """Move every staged table into the lake in one attributed snapshot.
+                replace_keys: list[str], tables: Collection[str] = tuple(SCHEMAS)) -> dict[str, int]:
+    """Move the staged ``tables`` (default: all) into the lake in one attributed snapshot.
 
     ``replace_keys`` (samples already in the lake) are deleted first, scoped to
     this registration, so a re-ingest replaces rather than duplicates and never
     touches another registration's rows for the same sample."""
     counts: dict[str, int] = {}
-    for table in SCHEMAS:
+    for table in tables:
         stage(con, table, [])
     try:
         with run.attribute(f"{workflow_id}/{version}"):
-            for table, cols in SCHEMAS.items():
+            for table in tables:
+                cols = SCHEMAS[table]
                 if replace_keys:
                     con.execute(
                         f"DELETE FROM lake.{SCHEMA}.{table} WHERE workflow_id = ? AND version = ? "

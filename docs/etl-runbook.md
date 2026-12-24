@@ -28,7 +28,7 @@ has an `OutputSpec` (`etl/specs.py`):
    only, under the legacy GCS base `gs1:cmgd-data/results/cMDv4/`. Never LISTs.
    Unpublished samples stay pending. Every output in the registration's spec is
    required unless the pipeline was told to skip its step (`skip_rarefied`,
-   `skip_humann`, `skip_kraken`, `skip_resistome` in the manifest or the
+   `skip_humann`, `skip_kraken`, `skip_resistome`, `skip_baqlava` in the manifest or the
    registration's params; counted in the summary's `skipped_outputs`). A sample with
    an output that is missing, empty or can't be read (auth, network, server error) is
    logged, counted as `failed` and stays pending. The command still ingests the
@@ -53,6 +53,7 @@ bucket, `size` in bytes, `sha256` hex, `rows`) for the public download index (#2
 | `cmgd_mpa4.2` | 2.3.0 | — |
 | `cmgd_humann3.9` | 2.3.0 | bundle MetaPhlAn (`mpa4.1.1_vJun23`), `humann_pathabundance`, `humann_pathcoverage`, `humann_genefamilies_files` |
 | `cmgd_humann4a1` | 2.3.0 | bundle MetaPhlAn (`mpa4.1.1_vOct22`), `humann_pathabundance`, `humann_genefamilies_files`; HUMAnN 4 has no pathcoverage |
+| `cmgd_humann4a2` | 2.4.2 | as `cmgd_humann4a1`, plus `baqlava_vgb` (BAQLaVa totals per viral genome bin, RPK) |
 
 A registration without a spec is skipped; adding one is an entry in `SPECS`.
 
@@ -140,6 +141,30 @@ registrations sharing a sample key are untouched:
 ```sql
 DELETE FROM lake.cmgd.qc_metrics WHERE workflow_id = 'cmgd_humann3.9' AND version = '2.3.0';
 ```
+
+## Backfilling a new table
+
+When a registration gets a spec for a new table, new samples get it from the next
+tick, but samples already in the lake don't. `nf-etl backfill` fills that one table
+for them. It reads only the manifest and the table's own files, and leaves the
+samples' other tables alone:
+
+```sh
+uv run nf-etl backfill --registration cmgd_humann4a2/2.4.2 --table baqlava_vgb --dry-run   # reads and counts, writes nothing
+uv run nf-etl backfill --registration cmgd_humann4a2/2.4.2 --table baqlava_vgb
+```
+
+It works on the ingested samples with no row in the table, one `ops.run` and one
+snapshot per `--batch-size` (500) samples, so after a failure run it again and it
+carries on. A sample with an unreadable or missing file is logged and counted, and
+the command exits 1. Samples whose file has no rows (or whose step was skipped) are
+counted as `no_rows` and read again by every run. Don't run two backfills of one table at once.
+`--limit N` is for a trial run, not for working in chunks: it always takes the first N
+samples without a row, which can be the same `no_rows` or failing ones every time.
+
+**Backfill before publishing.** A release doesn't check for this: samples not filled
+yet look like samples with no rows. The table is ready when a dry run reports
+`filled`, `failed` and `skipped_unpublished` all 0.
 
 ## Volumes
 
