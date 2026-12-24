@@ -190,7 +190,8 @@ describe("historical routes over task_events", () => {
     expect((await body("/api/cohorts/Nope/failures?process=P:X")).status).toBe(404);
     expect((await body("/api/cohorts/Nope/failures?process=P:X")).json.detail).toBe("Cohort 'Nope' not found.");
     expect(await runs()).toEqual(["run-a"]); // active versions only
-    expect(await runs("&all_workflows=true")).toEqual(["run-a", "run-b"]);
+    for (const v of ["true", "1", "True", "yes", "on"]) expect(await runs(`&all_workflows=${v}`), v).toEqual(["run-a", "run-b"]);
+    expect(await runs("&all_workflows=0")).toEqual(["run-a"]);
     expect(await runs("&workflow_version=2.2.0")).toEqual(["run-b"]);
     expect((await body("/api/cohorts/CohortX/failures?process=P:X")).json).toMatchObject({ collection_id: "CohortX", process: "P:X" });
   });
