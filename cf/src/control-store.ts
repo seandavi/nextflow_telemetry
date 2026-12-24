@@ -3,9 +3,16 @@
  *
  * This module is the ONE place that writes job and run `status`, as services/transitions.py
  * is on the Python side (the reference implementation, #373); the SQL here does what that
- * code does. Each public method that runs more than one statement owns its transaction;
- * private helpers run inside the caller's. Lock order is always runs, then jobs, then
- * dead_letter, so the event routes, claim and the admin routes can't form a lock cycle.
+ * code does. Each public method that writes with more than one statement owns its
+ * transaction; private helpers run inside the caller's. Reads don't open one: under READ
+ * COMMITTED each statement sees its own snapshot anyway, so a page's `total` can disagree
+ * with its items while rows are changing.
+ *
+ * The event routes, the sweep and close-run lock runs, then jobs, then dead_letter. Requeue,
+ * reset-running and retire lock dead_letter before jobs. That can't cycle with a closing run,
+ * which only takes the letters of in-flight jobs: none of the three waits for such a job
+ * while holding its letter. The archive locks jobs first, so it can deadlock with a requeue
+ * or reset of the same retired version; Postgres then aborts one, which rolls back whole.
  *
  * All stored timestamps come from SQL `now()` (the transaction start time). The Worker's
  * clock is only used to classify rows it has just read.
@@ -727,7 +734,7 @@ export class ControlStore {
 
   /** Python `apply_weblog_event`, plus the raw run payloads and the typed task history. */
   async applyWeblogEvent(body: Row): Promise<void> {
-    const runName = pgText(body.runName ?? body.run_name) ?? "";
+    const runName = pgText(body.runName || body.run_name) ?? "";
     if (!runName) return;
     const event = pgText(body.event) ?? "";
     const trace = body.trace !== null && typeof body.trace === "object" && !Array.isArray(body.trace) ? (body.trace as Row) : null;
@@ -1160,7 +1167,7 @@ export class ControlStore {
       );
     }
     if (dead.length) {
-      const why = reason ?? SWEEP_REASON_DEFAULT;
+      const why = reason || SWEEP_REASON_DEFAULT; // an empty errorMessage is no reason
       await this.db.query(
         `update jobs set retry_count = retry_count + 1, status = 'failed', failed_at = now(), failure_reason = $2
           where id = any($1::int[])`,

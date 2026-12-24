@@ -84,7 +84,7 @@ api.post("/dispatch/batch", describeRoute({ summary: "Claim a batch of pending j
   const workflowIds = body.workflow_id == null ? null : ([] as string[]).concat(body.workflow_id)
     .flatMap((x) => String(x).split(",")).map((x) => x.trim()).filter(Boolean);
 
-  const batch = await (await store(c)).claimBatch(limit, workflowIds?.length ? workflowIds : null, body.workflow_version ?? null);
+  const batch = await (await store(c)).claimBatch(limit, workflowIds?.length ? workflowIds : null, body.workflow_version || null);
   if (!batch) return c.body(null, 204);
   return c.json(batch);
 });
@@ -179,7 +179,7 @@ api.post("/runs/:run_name/event", describeRoute({ summary: "Run-lifecycle event 
 
 api.get("/runs", describeRoute({ summary: "List runs, newest claim first", tags: ["runs"], responses: { "200": { description: "OK", content: { "application/json": { schema: resolver(S.RunList) } } } } }), async (c) => {
   const limit = clamp(num(c.req.query("limit"), 50), 1, 500);
-  const offset = Math.max(0, num(c.req.query("offset"), 0));
+  const offset = clamp(num(c.req.query("offset"), 0), 0, Number.MAX_SAFE_INTEGER);
   const res = await (await store(c)).listRuns({
     status: c.req.query("status") ?? null,
     workflow_id: c.req.query("workflow_id") ?? null,
@@ -256,7 +256,7 @@ api.post("/samples/bulk", describeRoute({ summary: "Register many samples from a
 
 api.get("/samples", describeRoute({ summary: "List samples with search and collection filters", tags: ["samples"], responses: { "200": { description: "OK", content: { "application/json": { schema: resolver(S.SampleList) } } } } }), async (c) => {
   const limit = clamp(num(c.req.query("limit"), 100), 1, 1000);
-  const offset = Math.max(0, num(c.req.query("offset"), 0));
+  const offset = clamp(num(c.req.query("offset"), 0), 0, Number.MAX_SAFE_INTEGER);
   const res = await (await store(c)).listSamples({
     limit,
     offset,
@@ -314,7 +314,9 @@ api.post("/workflows", describeRoute({ summary: "Register (upsert) a workflow ve
 api.get("/workflows", describeRoute({ summary: "List workflow versions", tags: ["workflows"], responses: { "200": { description: "OK", content: { "application/json": { schema: resolver(z.array(S.Workflow)) } } } } }), async (c) => c.json(await (await store(c)).listWorkflows(c.req.query("status") ?? null)));
 
 api.get("/workflows/:pk{[0-9]+}", describeRoute({ summary: "One workflow version by pk", tags: ["workflows"], responses: { "200": { description: "OK", content: { "application/json": { schema: resolver(S.Workflow) } } }, "404": { description: "Unknown workflow" } } }), async (c) => {
-  const row = await (await store(c)).getWorkflow(Number(c.req.param("pk")));
+  const pk = int4Param(c.req.param("pk"));
+  if (pk === null) return notFoundWorkflow(c);
+  const row = await (await store(c)).getWorkflow(pk);
   return row ? c.json(row) : notFoundWorkflow(c);
 });
 
@@ -323,28 +325,35 @@ api.patch("/workflows/:pk{[0-9]+}/status", describeRoute({ summary: "Pause, resu
   if (!["active", "paused", "retired"].includes(status)) {
     return c.json({ detail: "status must be one of: active, paused, retired" }, 422);
   }
-  const row = await (await store(c)).updateWorkflowStatus(Number(c.req.param("pk")), status);
+  const pk = int4Param(c.req.param("pk"));
+  if (pk === null) return notFoundWorkflow(c);
+  const row = await (await store(c)).updateWorkflowStatus(pk, status);
   return row ? c.json(row) : notFoundWorkflow(c);
 });
 
 api.patch("/workflows/:pk{[0-9]+}/revision", describeRoute({ summary: "Move the git revision without forcing reprocessing (ADR-0004)", tags: ["workflows"], requestBody: { content: { "application/json": { schema: resolver(S.WorkflowRevisionRequest) } } }, responses: { "200": { description: "OK", content: { "application/json": { schema: resolver(S.Workflow) } } } } }), async (c) => {
   const { revision } = await json(c);
   if (!revision) return c.json({ detail: "revision is required" }, 422);
-  const row = await (await store(c)).updateWorkflowRevision(Number(c.req.param("pk")), revision);
+  const pk = int4Param(c.req.param("pk"));
+  if (pk === null) return notFoundWorkflow(c);
+  const row = await (await store(c)).updateWorkflowRevision(pk, revision);
   return row ? c.json(row) : notFoundWorkflow(c);
 });
 
 api.get("/workflows/:pk{[0-9]+}/job-summary", describeRoute({ summary: "Job counts by status", tags: ["workflows"], responses: { "200": { description: "OK", content: { "application/json": { schema: resolver(S.JobSummary) } } } } }), async (c) => {
-  const row = await (await store(c)).jobSummary(Number(c.req.param("pk")));
+  const pk = int4Param(c.req.param("pk"));
+  if (pk === null) return notFoundWorkflow(c);
+  const row = await (await store(c)).jobSummary(pk);
   return row ? c.json(row) : notFoundWorkflow(c);
 });
 
 api.get("/workflows/:pk{[0-9]+}/jobs", describeRoute({ summary: "A registration's jobs in id order, keyset-paged (?status=&after=<job_id>&limit=)", tags: ["workflows"], responses: { "200": { description: "OK", content: { "application/json": { schema: resolver(S.JobList) } } }, "404": { description: "Unknown workflow" } } }), async (c) => {
-  const pk = Number(c.req.param("pk"));
+  const pk = int4Param(c.req.param("pk"));
+  if (pk === null) return notFoundWorkflow(c);
   const ctl = await store(c);
   if (!(await ctl.getWorkflow(pk))) return notFoundWorkflow(c);
   const limit = clamp(num(c.req.query("limit"), 1000), 1, 5000);
-  const after = Math.max(0, num(c.req.query("after"), 0));
+  const after = clamp(num(c.req.query("after"), 0), 0, S.INT4_MAX);
   const items = await ctl.listJobs(pk, { status: c.req.query("status") ?? null, after, limit });
   return c.json({ items, after, limit });
 });
@@ -442,7 +451,7 @@ api.get("/cohorts/:id/summary", describeRoute({ summary: "Job status breakdown f
   const row = await (await store(c)).cohortSummary(c.req.param("id"), {
     workflow_id: c.req.query("workflow_id") ?? null,
     workflow_version: c.req.query("workflow_version") ?? null,
-    all_workflows: c.req.query("all_workflows") === "true",
+    all_workflows: boolParam(c.req.query("all_workflows")),
   });
   return row ? c.json(row) : c.json({ detail: `Cohort '${c.req.param("id")}' not found.` }, 404);
 });
@@ -454,7 +463,7 @@ api.get("/cohorts/:id/failures", describeRoute({ summary: "Failed tasks for a (c
       process: strParam(q, "process") ?? bad("process is required"),
       workflowId: strParam(q, "workflow_id"),
       workflowVersion: strParam(q, "workflow_version"),
-      allWorkflows: q.all_workflows === "true",
+      allWorkflows: boolParam(q.all_workflows),
       limit: intParam(q, "limit", 200, 1, 1000),
       offset: intParam(q, "offset", 0, 0),
     }),
@@ -603,9 +612,9 @@ api.get("/submissions/:submission_id", describeRoute({ summary: "One submission 
 
 api.post("/admin/reconcile-jobs", describeRoute({ summary: "Create pending jobs for samples × active workflow versions", tags: ["admin"], responses: { "200": { description: "OK" } } }), async (c) => c.json({ jobs_created: await (await store(c)).reconcileJobs() }));
 
-api.post("/admin/reset-running", describeRoute({ summary: "Reset running/failed jobs of a workflow to pending (?workflow_pk=)", tags: ["admin"], responses: { "200": { description: "OK" } } }), async (c) => {
-  const pk = num(c.req.query("workflow_pk"), NaN);
-  if (Number.isNaN(pk)) return c.json({ detail: "workflow_pk is required" }, 422);
+api.post("/admin/reset-running", describeRoute({ summary: "Reset running/failed jobs of a workflow to pending (?workflow_pk=)", tags: ["admin"], responses: { "200": { description: "OK" }, "422": { description: "workflow_pk is missing or not an integer" } } }), async (c) => {
+  const pk = int4Param(c.req.query("workflow_pk") ?? "");
+  if (pk === null) return c.json({ detail: "workflow_pk is required and must be an integer" }, 422);
   return c.json({ reset: await (await store(c)).resetJobsToPending(pk) });
 });
 
@@ -638,12 +647,12 @@ api.post("/admin/heartbeat-watchdog", describeRoute({ summary: "Deprecated no-op
 
 api.get("/admin/dead-letter", describeRoute({ summary: "List dead-lettered jobs (filters: workflow_pk, collection, resolved)", tags: ["admin"], responses: { "200": { description: "OK", content: { "application/json": { schema: resolver(S.DeadLetterList) } } }, "422": { description: "Bad filter" } } }), async (c) => {
   const pk = c.req.query("workflow_pk");
-  if (pk !== undefined && !(/^-?\d+$/.test(pk) && S.Int4.safeParse(Number(pk)).success)) return c.json({ detail: "workflow_pk must be an integer" }, 422);
+  if (pk !== undefined && int4Param(pk) === null) return c.json({ detail: "workflow_pk must be an integer" }, 422);
   const resolvedQ = c.req.query("resolved");
   const resolvedValues: Record<string, boolean> = { true: true, "1": true, false: false, "0": false };
   if (resolvedQ !== undefined && !(resolvedQ in resolvedValues)) return c.json({ detail: "resolved must be true or false" }, 422);
   const limit = clamp(num(c.req.query("limit"), 100), 1, 1000);
-  const offset = Math.max(0, num(c.req.query("offset"), 0));
+  const offset = clamp(num(c.req.query("offset"), 0), 0, Number.MAX_SAFE_INTEGER);
   const res = await (await store(c)).listDeadLetter({
     workflow_pk: pk === undefined ? null : Number(pk),
     collection: c.req.query("collection") ?? null,
@@ -669,7 +678,7 @@ api.post("/admin/requeue-dead-letter", describeRoute({ summary: "Return dead-let
 
 api.post("/admin/archive-retired", describeRoute({ summary: "Archive retired versions' jobs to R2 now instead of at the daily 06:00 UTC cron (?workflow_pk=)", tags: ["admin"], responses: { "200": { description: "OK" }, "422": { description: "workflow_pk is not an integer" } } }), async (c) => {
   const pk = c.req.query("workflow_pk");
-  if (pk !== undefined && !/^\d+$/.test(pk)) return c.json({ detail: "workflow_pk must be an integer" }, 422);
+  if (pk !== undefined && (int4Param(pk) ?? -1) < 0) return c.json({ detail: "workflow_pk must be an integer" }, 422);
   return c.json(await (await store(c)).archiveRetiredJobs(c.env.STORE, pk === undefined ? null : Number(pk)));
 });
 
@@ -775,10 +784,11 @@ api.get(
         title: "nf_telemetry v2",
         version: "2.0.0",
         description:
-          "Cloudflare-native control plane for curatedMetagenomicData processing. " +
+          "Control plane for curatedMetagenomicData processing: a Cloudflare Worker on Postgres. " +
           "Wire-compatible with v1: nf-client, the SLURM run wrapper and the Nextflow weblog " +
           "reporter only need a new base URL. Every route is served at both / and /api. " +
-          "Writes require a bearer token except /telemetry and /runs/{run}/event. " +
+          "Writes require a bearer token except /telemetry, /runs/{run}/event and /task-logs; " +
+          "they answer 503 while the server has no API_TOKEN configured. " +
           "See cf/README.md and cf/docs/diagrams.md in the repository.",
       },
       servers: [{ url: "https://nf-telemetry.seandavi.workers.dev/api" }],
@@ -801,7 +811,9 @@ api.get("/health/db", describeRoute({
 }), async (c) => {
   try {
     const { rows } = await (await db(c)).query("SELECT version_num FROM alembic_version");
-        return c.json({ database: "ok", alembic_revision: String(rows[0]?.version_num ?? "") });
+    // `alembic downgrade base` leaves the table there, and empty.
+    if (!rows.length) throw new Error("alembic_version is empty: the database is not migrated");
+    return c.json({ database: "ok", alembic_revision: String(rows[0].version_num) });
   } catch (err) {
     console.error("health/db", err);
     return c.json({ database: "error" }, 503); // no driver detail on a public route
@@ -909,6 +921,16 @@ function num(v: unknown, d: number): number {
 
 function clamp(n: number, lo: number, hi: number): number {
   return Math.min(hi, Math.max(lo, Math.trunc(n)));
+}
+
+/** An integer path or query value inside int4; else null (Postgres would fail the query on it). */
+function int4Param(v: string): number | null {
+  return /^-?\d+$/.test(v) && S.Int4.safeParse(Number(v)).success ? Number(v) : null;
+}
+
+/** The true spellings FastAPI accepted on these routes; anything else, or absent, is false. */
+function boolParam(v: string | undefined): boolean {
+  return /^(1|t|true|y|yes|on)$/i.test(v ?? "");
 }
 
 function notFoundWorkflow(c: any) {

@@ -57,7 +57,7 @@ First deploy:
 export CLOUDFLARE_API_TOKEN=$(gcloud secrets versions access latest \
   --secret=cdsci-cloudflare-workers-token --project=cdsci-infra)
 npx wrangler r2 bucket create nf-telemetry
-npx wrangler deploy                   # production
+npm run deploy:production
 npx wrangler secret put API_TOKEN     # required; writes answer 503 while it is unset
 ```
 
@@ -95,19 +95,21 @@ API_TOKEN --env staging`, value in GSM `cdsci-nf-telemetry-staging-api-token`).
 curl https://nf-telemetry-staging.seandavi.workers.dev/api/health/db
 ```
 
-The loop against the deploy:
+The loop against the staging deploy, from the repo root:
 
 ```bash
-B=https://nf-telemetry.seandavi.workers.dev
-T=$(gcloud secrets versions access latest --secret=cdsci-nf-telemetry-v2-api-token --project=cdsci-infra)
+B=https://nf-telemetry-staging.seandavi.workers.dev
+export NF_OPERATOR_TOKEN=$(gcloud secrets versions access latest --secret=cdsci-nf-telemetry-staging-api-token --project=cdsci-infra)
 
-curl -s -X POST -H "Authorization: Bearer $T" $B/api/admin/reset   # wipe everything
-scripts/migrate_from_v1.py --limit 50                              # light corpus
-scripts/migrate_from_v1.py                                         # or the full catalog
+curl -s -X POST -H "Authorization: Bearer $NF_OPERATOR_TOKEN" $B/api/admin/reset   # wipe everything
+just v2_url=$B v2-seed                                                             # light corpus
 ```
 
+Don't seed staging with `scripts/migrate_from_v1.py`: its `BASE` and token are production's.
+
 `POST /admin/reset` truncates the control tables (`task_events`, `dead_letter`, `jobs`,
-`runs`, the registry and `daemons`) and deletes every object under the R2 prefixes this
+`runs`, the registry, `submissions`, `daemons` and `deadline_sweep`, so the next sweep
+applies no outage grace) and deletes every object under the R2 prefixes this
 service writes. It doesn't touch the Durable Objects.
 
 It is guarded by `ALLOW_RESET`, which must be exactly the string `"true"`; the
@@ -231,9 +233,10 @@ and GETs stay open). Event routes keep the raw run-level `started`/`completed` e
 The seven analytical endpoints and the cohort failure drill-down are SQL over `task_events` joined
 to `runs` (`src/process-metrics.ts`, ported from the Python `services/process_metrics.py`), in v1's
 response shapes. They differ from the DuckDB original in five places, all listed in
-`docs/specs/446-pg-hyperdrive-historical-metrics-as-sql.md` (Departures 1–3 and 5): `event_mix` counts
-five event types, `telemetry_id` is a row position, ranked lists have deterministic tie-breaks, and 4xx
-bodies are `{"detail": …}`. History from before the cutover comes from the one-time backfill of the R2
+`docs/specs/446-pg-hyperdrive-historical-metrics-as-sql.md` (Departures 1–3, 5 and 6): `event_mix`
+counts five event types, `telemetry_id` is a row position, ranked lists have deterministic tie-breaks, 4xx
+bodies are `{"detail": …}`, and history is per `(run_name, task_id, event)`, so duplicate event lines and
+task events without a `task_id` aren't counted. History from before the cutover comes from the one-time backfill of the R2
 event log (`python -m nextflow_telemetry.history_backfill`, ADR-0014 §5).
 
 The curated endpoints and Google OAuth still need v1. `submit-study`, `submission`,

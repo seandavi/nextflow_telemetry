@@ -346,7 +346,7 @@ with active versions, so neither does this: the SQL returns `[]` on its own.
 | `failure-signatures` | `limit` 100 (1–1000) |
 | `tasks` | `process`, `status`, `limit` 50 (1–500), `offset` 0 (≥0) |
 | `timeline` | `bucket` `hour` (`hour`, `day` or `week`; else 422 `bucket must be 'hour', 'day', or 'week'`), `process`. `run_name` and `sample_id` are ignored. |
-| `/cohorts/:id/failures` | no `historyFilter`. `process` required (else 422 `process is required`), `workflow_id`, `workflow_version`, `all_workflows` (`=== "true"`, as on `/cohorts/:id/summary`), `limit` 200 (1–1000). Unknown collection → 404 `{"detail": "Cohort '<id>' not found."}`. Body: `{collection_id, process, rows}`. |
+| `/cohorts/:id/failures` | no `historyFilter`. `process` required (else 422 `process is required`), `workflow_id`, `workflow_version`, `all_workflows` (`1`, `t`, `true`, `y`, `yes` or `on`, in any case, as FastAPI did and as on `/cohorts/:id/summary`), `limit` 200 (1–1000). Unknown collection → 404 `{"detail": "Cohort '<id>' not found."}`. Body: `{collection_id, process, rows}`. |
 
 **`cf/src/schemas.ts`**: add `ProcessSummary`, `ProcessRetries`, `ProcessResourcesByAttempt`,
 `ProcessFailures`, `ProcessFailureSignatures`, `ProcessTasks`, `ProcessTimeline` and
