@@ -1,4 +1,8 @@
-"""Test how the fleet health report classifies metaphlan failures (#295)."""
+"""Test how the fleet health report classifies metaphlan failures (#295).
+
+Owner's rule: flag exit 1 at 10 or more failures that were not retried, per process;
+only note the retried ones. Fixtures only: don't run the report against the production
+API to check a change, its database runs out of connections."""
 from __future__ import annotations
 
 import argparse
@@ -62,18 +66,19 @@ def test_retried_oom_is_flagged_even_behind_a_full_page_of_exit_1(monkeypatch):
         f"{PROC}: 1 OOM failures include retries (attempts [2]) — memory scaling not keeping up"]
 
 
-def test_exit_1_cluster_is_flagged_once_and_not_as_oom(monkeypatch):
-    # 9 + 5: neither action reaches the threshold of 10 alone
-    r = assess(monkeypatch, [("1", "RETRY", 1)] * 9 + [("1", "IGNORE", 3)] * 5)
+def test_exit_1_samples_given_up_are_flagged_once_and_not_as_oom(monkeypatch):
+    # 6 + 4: neither action reaches the threshold of 10 alone
+    r = assess(monkeypatch, [("1", "RETRY", 1)] * 20 + [("1", "IGNORE", 3)] * 6 + [("1", None, 3)] * 4)
     assert len(r.attention) == 1
-    assert f"{PROC}: 14 failures with exit 1 — not OOM" in r.attention[0]
-    assert r.notes == []
+    assert f"{PROC}: 10 exit-1 failures not retried — not OOM" in r.attention[0]
+    assert r.notes == [f"{PROC}: 20 exit-1 failures, retried — not OOM"]
 
 
-def test_a_few_exit_1_failures_are_a_note(monkeypatch):
-    r = assess(monkeypatch, [("1", "RETRY", 2)] * 6 + [("1", "IGNORE", 3)] * 3)
+def test_retried_exit_1_is_only_noted_however_many(monkeypatch):
+    # The 30-day counts of 2.3.0's metaphlan_unknown_viruses_lists_rarefied
+    r = assess(monkeypatch, [("1", "RETRY", 1)] * 619 + [("1", "RETRY", 2)] * 47 + [("1", "IGNORE", 3)] * 5)
     assert r.verdict() == "GREEN"
-    assert not any("OOM" in n for n in r.notes)
+    assert len(r.notes) == 2
 
 
 def test_metaphlan_task_with_no_exit_code_is_an_abort_not_oom(monkeypatch):

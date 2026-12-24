@@ -29,7 +29,7 @@ DEFAULT_WORKFLOW_ID = None  # None = every active registration
 
 # Processes whose failures are expected background (retry-recovers or per-sample
 # ignore). See skill. Anything NOT here that fails notably is worth a look.
-METAPHLAN = ("metaphlan",)                     # OOM recovers on retry w/ more mem; exit 1 does not
+METAPHLAN = ("metaphlan",)                     # OOM recovers on retry w/ more mem; exit 1 is not OOM
 DOWNLOAD_NOISE = ("fasterq_dump",)             # SRA/ENA download flakiness -> retry/ignore/DLQ
 # These were fixed in 2.2.1 (KMA TMPDIR bug, exit 2). A *logic* failure here is a
 # regression; an infra-abort/OOM (killed task, retries) is not — discriminate below.
@@ -218,15 +218,19 @@ def workflow_section(r, args, workflows, WORKFLOW_ID):
     if sigs:
         r.say("")
         r.say("assessment:")
-    # A sample's retries and its final failure are separate rows (by action): count together.
-    exit1 = {}
+    # metaphlan exit 1 mostly recovers on retry. Count the failures that were not retried
+    # (each is a sample without a profile); IGNORE, FINISH and no action are separate rows.
+    exit1_lost = {}
     for row in sigs.get("rows", []):
-        if row["process"].startswith(METAPHLAN) and str(row["exit_code"]) == "1":
-            exit1[row["process"]] = exit1.get(row["process"], 0) + row["failures"]
-    for proc, n in exit1.items():
+        if (row["process"].startswith(METAPHLAN) and str(row["exit_code"]) == "1"
+                and row["error_action"] != "RETRY"):
+            exit1_lost[row["process"]] = exit1_lost.get(row["process"], 0) + row["failures"]
+    for proc, n in exit1_lost.items():
+        msg = f"{proc}: {n} exit-1 failures not retried — not OOM; the samples have no profile (#299)"
         if n >= args.min_unknown:
-            r.flag(f"{proc}: {n} failures with exit 1 — not OOM; retries don't help and the "
-                   f"samples can dead-letter without a profile (#299), check the task logs")
+            r.flag(f"{msg}, check the task logs")
+        else:
+            r.note(f"{msg}, below investigate threshold ({args.min_unknown})")
     for row in sigs.get("rows", []):
         proc, n, code = row["process"], row["failures"], row["exit_code"]
         if any(proc.startswith(p) for p in REGRESSION_ZERO):
@@ -238,8 +242,9 @@ def workflow_section(r, args, workflows, WORKFLOW_ID):
             else:
                 r.flag(f"{proc}: {n} FAILED with exit {code} — regression "
                        f"(fixed 2.2.1, expected 0)")
-        elif str(code) == "1" and exit1.get(proc, 0) >= args.min_unknown:
-            continue  # flagged above
+        elif proc.startswith(METAPHLAN) and str(code) == "1":
+            if row["error_action"] == "RETRY":  # the rest are reported above
+                r.note(f"{proc}: {n} exit-1 failures, retried — not OOM")
         elif proc.startswith(METAPHLAN) and is_oom(code):
             # healthy iff failures are attempt-1 only
             attempts = failed_attempts(api, version, proc, code, args.window_hours)
