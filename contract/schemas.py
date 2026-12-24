@@ -179,6 +179,8 @@ class RunList(Envelope):
     """Zod `RunList`."""
 
     total: int
+    # The Worker's only: the Python service is retired by #380.
+    classification_counts: dict[str, int] | None = None
     runs: list[Run]
     limit: int
     offset: int
@@ -360,7 +362,11 @@ class Submission(Loose):
     samples_added: int | None
     samples_existing: int | None
     error: str | None
+    metadata_: dict[str, Any] | None
     created_at: Iso
+    source_snapshot_source_id: str | None
+    source_snapshot_asset_id: str | None
+    source_snapshot_version: str | None
 
 
 class DeadLetterItem(Loose):

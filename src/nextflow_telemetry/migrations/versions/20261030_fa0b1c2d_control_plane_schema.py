@@ -5,6 +5,10 @@ Revises: e9fa0b1c
 
 Runs online only: the rename reads pg_catalog, so `alembic upgrade --sql` is not
 supported. No data is copied; the new tables start empty (M6 imports v2 state).
+
+WARNING: downgrading destroys data. It drops the three submissions.source_snapshot_*
+provenance columns and all the tables created here (NEW_TABLES_REVERSE) with their
+rows. Take a `pg_dump` of the database before running `alembic downgrade`.
 """
 from alembic import op
 import sqlalchemy as sa

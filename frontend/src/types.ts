@@ -300,6 +300,8 @@ export interface RunsListResponse {
   total: number
   limit: number
   offset: number
+  // Over every matching run, not just this page. Absent from a Worker older than #118.
+  classification_counts?: Record<string, number>
   runs: RunListItem[]
 }
 
@@ -492,5 +494,9 @@ export interface CohortFailureRow {
 export interface CohortFailuresResponse {
   collection_id: string
   process: string
+  // Absent from a Worker older than #118, which serves only the newest `limit` rows.
+  total?: number
+  limit?: number
+  offset?: number
   rows: CohortFailureRow[]
 }

@@ -7,6 +7,7 @@ import { SELF } from "cloudflare:test";
 import { beforeEach, describe, expect, it } from "vitest";
 import expected from "./fixtures/historical-parity.expected.json";
 import fixture from "./fixtures/historical-parity.json";
+import { CohortFailures } from "../src/schemas";
 import { get, resetDb, sql, weblog } from "./support";
 
 const GB = 2 ** 30;
@@ -91,6 +92,11 @@ describe("historical routes over task_events", () => {
     for (const path of fixture.requests) {
       const res = await body(path);
       expect(res.status, path).toBe(200);
+      if (path.startsWith("/cohorts/")) {
+        // Worker-only paging fields (#118); the Python reference, retired by #380, has none.
+        expect(res.json).toMatchObject({ total: res.json.rows.length, limit: 1000, offset: 0 });
+        for (const k of ["total", "limit", "offset"]) delete res.json[k];
+      }
       expect(normalize(res.json), path).toEqual(normalize((expected as Record<string, unknown>)[path]));
     }
   });
@@ -118,6 +124,7 @@ describe("historical routes over task_events", () => {
       ["/api/metrics/processes/failures?since=notadate", 422],
       ["/api/metrics/processes/timeline?bucket=month", 422],
       ["/api/cohorts/CohortX/failures", 422],
+      ["/api/cohorts/CohortX/failures?process=P:X&offset=-1", 422],
     ];
     for (const [path, status] of cases) {
       const res = await body(path);
@@ -194,6 +201,25 @@ describe("historical routes over task_events", () => {
     expect(await runs("&all_workflows=0")).toEqual(["run-a"]);
     expect(await runs("&workflow_version=2.2.0")).toEqual(["run-b"]);
     expect((await body("/api/cohorts/CohortX/failures?process=P:X")).json).toMatchObject({ collection_id: "CohortX", process: "P:X" });
+  });
+
+  it("pages cohort failures newest first with the full total", async () => {
+    await seedRuns();
+    await seedCohorts();
+    for (let i = 1; i <= 5; i++) await done("run-a", i, "P:X", i * 1000, { tag: "s1", status: "FAILED", hash: `aa/${i}` });
+    await done("run-a", 6, "P:X", 0, { tag: "s1" }); // completed: not a failure
+    const page = async (query: string) => (await body(`/api/cohorts/CohortX/failures?process=P:X${query}`)).json;
+    const pages = [];
+    for (const offset of [0, 2, 4]) pages.push(await page(`&limit=2&offset=${offset}`));
+    expect(pages.map((p) => [p.total, p.limit, p.offset])).toEqual([[5, 2, 0], [5, 2, 2], [5, 2, 4]]);
+    expect(pages.map((p) => p.rows.map((r: any) => r.task_hash))).toEqual([["aa/1", "aa/2"], ["aa/3", "aa/4"], ["aa/5"]]);
+    expect(pages[0].rows[0]).not.toHaveProperty("total_count");
+    // A page past the last row is empty but still counts every match.
+    expect(await page("&limit=2&offset=5")).toMatchObject({ total: 5, limit: 2, offset: 5, rows: [] });
+    expect((await body("/api/cohorts/CohortX/failures?process=NONE&offset=5")).json).toMatchObject({ total: 0, rows: [] });
+    // Without paging parameters the route answers as before.
+    expect(await page("")).toMatchObject({ total: 5, limit: 200, offset: 0, rows: { length: 5 } });
+    CohortFailures.parse(pages[0]);
   });
 
 });
