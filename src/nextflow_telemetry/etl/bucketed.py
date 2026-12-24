@@ -84,10 +84,10 @@ def sort_by(table: str) -> list[str]:
     return [KEY, "sample_key"] + [c for c in publish._TABLES[table][2] if c != "sample_key"]
 
 
-def _doc(column: str) -> str:
+def _doc(table: str, column: str) -> str:
     if column == KEY:
         return KEY_DOC
-    description, units = publish._COLUMNS[column]
+    description, units = publish.column_info(table, column)
     return f"{description} ({units})" if units else description
 
 
@@ -156,8 +156,8 @@ def _copy(con: duckdb.DuckDBPyConnection, select: str, path: Path, params: dict 
                        "(FORMAT parquet, COMPRESSION zstd)", params or {}).fetchall()[0][0]
 
 
-def _columns(con: duckdb.DuckDBPyConnection, path: Path) -> list[dict]:
-    return [{"name": c[0], "type": c[1], "doc": _doc(c[0])} for c in con.sql(
+def _columns(con: duckdb.DuckDBPyConnection, path: Path, table: str = "") -> list[dict]:
+    return [{"name": c[0], "type": c[1], "doc": _doc(table, c[0])} for c in con.sql(
         f"DESCRIBE SELECT * FROM read_parquet({sql_literal(str(path))})").fetchall()]
 
 
@@ -310,7 +310,7 @@ def build(con: duckdb.DuckDBPyConnection, workflow_id: str, version: str, out: P
             "license": publish.LICENSES.get(table, publish.CMGD_DATA_LICENSE),
             "sort_by": order, "row_count": sum(f["row_count"] for f in files),
             "bytes": sum(f["bytes"] for f in files),
-            "columns": _columns(con, out / files[0]["path"]), "files": files})
+            "columns": _columns(con, out / files[0]["path"], table), "files": files})
         seconds[table] = round(time.monotonic() - t0, 1)
         print(f"{table:32} {tables[-1]['row_count']:>15,} rows {len(files):>4} files "
               f"{tables[-1]['bytes'] / 1e6:>10,.1f} MB {seconds[table]:>8.1f} s", flush=True)
