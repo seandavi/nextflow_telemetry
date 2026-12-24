@@ -41,7 +41,10 @@ describe("submissions", () => {
     expect(await count("readset_runs")).toBe(3);
     const got = await workerCall("GET", `/api/submissions/${id}`);
     expect(got.status).toBe(200);
-    expect(S.Submission.parse(await got.json())).toMatchObject({ status: "succeeded", accession: "PRJNA1", samples_added: 2 });
+    const record = (await got.json()) as Record<string, unknown>;
+    expect(S.Submission.parse(record)).toMatchObject({ status: "succeeded", accession: "PRJNA1", samples_added: 2 });
+    // The route returns the whole row, so every column must be in the published schema.
+    expect(Object.keys(record).sort()).toEqual(Object.keys(S.Submission.shape).sort());
   });
 
   it("a second run adds nothing, keeps existing metadata, and is its own record", async () => {
@@ -96,6 +99,30 @@ describe("submissions", () => {
     expect(((await res.json()) as any).detail).toBe("runs already belong to another readset: SRR60");
     expect(await count("samples")).toBe(before);
     expect(await count("submissions", "accession = 'PRJNA9' and status = 'failed'")).toBe(1);
+  });
+
+  it("rolls the whole submission back when a write fails after others have been made", async () => {
+    const TABLES = ["samples", "collections", "collection_samples", "readset_runs", "submissions"];
+    const counts = async () => Object.fromEntries(await Promise.all(TABLES.map(async (t) => [t, await count(t)])));
+    // Sequences don't roll back, so an advanced one proves the samples insert ran.
+    const lastSampleId = async () => (await sql(`select last_value from samples_id_seq`))[0].last_value as number;
+    const [before, idBefore] = [await counts(), await lastSampleId()];
+    ena([{ ...ROWS[0], run_accession: "SRR70", secondary_sample_accession: "SRS70" }]);
+    // The submissions row is the transaction's last write; make Postgres refuse it.
+    await sql(`alter table submissions add constraint ck_test_reject check (accession <> 'PRJNA7') not valid`);
+    try {
+      vi.spyOn(console, "error").mockImplementation(() => {});
+      expect((await submit({ accession: "PRJNA7" })).status).toBe(500);
+    } finally {
+      await sql(`alter table submissions drop constraint ck_test_reject`);
+    }
+    expect(await lastSampleId()).toBeGreaterThan(idBefore);
+    expect(await counts()).toEqual(before);
+
+    // Nothing was left behind, so the same submission then registers from scratch.
+    const res = await submit({ accession: "PRJNA7" });
+    expect(res.status).toBe(201);
+    expect(await res.json()).toMatchObject({ status: "succeeded", samples_added: 1, samples_existing: 0 });
   });
 
   it("warns about dropped runs and amplicon libraries", async () => {

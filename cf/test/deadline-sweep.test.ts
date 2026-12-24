@@ -240,23 +240,37 @@ describe("concurrency and failure", () => {
     expect([row.claim_expires_at, row.submit_deadline, row.liveness_deadline]).toEqual([null, null, null]);
   });
 
-  it("a failing transition is isolated", async () => {
+  it("a transition that fails after its writes rolls back alone", async () => {
     const bad = await seedRun("sw-fail-bad", "running");
     const good = await seedRun("sw-fail-good", "running");
     await expire(bad.runName, "liveness_deadline");
     await expire(good.runName, "liveness_deadline");
+    expect(bad.runName < good.runName).toBe(true); // the sweep's order: the failure comes first
+    const before = { run: await run(bad.runName), jobs: await jobs(bad.runName) };
+    expect(before.jobs).toHaveLength(1);
     const close = (store as any).close.bind(store);
+    let written: unknown;
     vi.spyOn(store as any, "close").mockImplementation((async (runName: string, ...rest: unknown[]) => {
-      if (runName === bad.runName) throw new Error("boom");
-      return close(runName, ...rest);
+      const result = await close(runName, ...rest);
+      if (runName === bad.runName) {
+        // Seen from inside the transaction, the run and its job are already changed.
+        written = (await client.query(
+          `select status, (select count(*) from jobs where run_name = $1) as jobs from runs where run_name = $1`,
+          [runName],
+        )).rows[0];
+        await client.query("select 1/0");
+      }
+      return result;
     }) as any);
     vi.spyOn(console, "error").mockImplementation(() => {});
     const r = await store.sweepDeadlines();
     expect(r.errors).toBe(1);
-    const row = await run(bad.runName);
-    expect(row.status).toBe("running");
-    expect(row.liveness_deadline).not.toBeNull();
+    expect(written).toEqual({ status: "failed", jobs: 0 });
+    expect({ run: await run(bad.runName), jobs: await jobs(bad.runName) }).toEqual(before);
+    expect(before.run).toMatchObject({ status: "running", liveness_deadline: expect.any(Date) });
     expect((await run(good.runName)).status).toBe("failed");
+    expect(await jobs(good.runName)).toHaveLength(0);
+    expect((await sql(`select last_swept_at from deadline_sweep where id = 1`))[0].last_swept_at).not.toBeNull();
   });
 
   it("the per-sweep cap leaves the rest for the next sweep", async () => {
