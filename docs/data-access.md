@@ -19,6 +19,7 @@ Everything is plain files over HTTPS: no accounts, no credentials. Each pipeline
 | `cmgd_mpa4.2-2.3.0` | pipeline 2.3.0 without HUMAnN; samples keyed by readset id (`RS.…`) |
 | `cmgd_humann3.9-2.3.0` | as above, plus HUMAnN 3.9: its own MetaPhlAn pass, pathway tables, gene-family downloads |
 | `cmgd_humann4a1-2.3.0` | as above with HUMAnN 4.0.0a1 (no pathway coverage) |
+| `cmgd_humann4a2-2.4.2` | pipeline 2.4.2 with HUMAnN 4.0.0a2 (no pathway coverage), plus BAQLaVa viral profiles; not released yet |
 
 A dataset is published as **releases**. A release is an immutable full snapshot,
 named by its UTC build date (`2026-10-08`; a second release that day is
@@ -340,6 +341,7 @@ every column.
 | `qc_metrics` | sample | `reads_raw`, `reads_decontaminated`, `bases_raw`, `bases_decontaminated`, surviving fractions, `metaphlan_index`/`metaphlan_profile`, `humann_bundle`, `pipeline_version`, `git_commit` |
 | `humann_pathabundance` | sample × pathway × stratum (HUMAnN datasets) | `pathway`, `stratum` (NULL = community total), `abundance`, `humann_bundle` |
 | `humann_pathcoverage` | sample × pathway × stratum (HUMAnN 3.9) | `pathway`, `stratum`, `coverage` |
+| `baqlava_vgb` | sample × viral genome bin (`cmgd_humann4a2-2.4.2`) | `vgb`, `reference_species`, `abundance` (RPK); no `data_type`: all reads only |
 | `samples` | sample (releases from 2026-10-16 on) | `run_accessions`, `biosample`, `bioproject`, `pipeline_version`, `git_commit`, `completed_at`: the join hub to INSDC and to metadata sources |
 | `sample_metadata_cmd`, `sample_metadata_olm`, `sample_metadata_harmonized` | sample × field (when the release has metadata) | `field`, `value`, `source`, `release`, `route`, `confidence`: each value with the source and source release it came from |
 
@@ -363,6 +365,10 @@ Things to know before you compute:
    pass (`humann_bundle` set, `full_data` only) sits next to the main pass
    (`humann_bundle IS NULL`).
 4. **HUMAnN units depend on the bundle** (3.9: RPK-based; 4.0.0a1: CPM).
+5. **BAQLaVa abundances are RPK** (reads per kilobase), unnormalized. They scale
+   with sequencing depth and are not comparable with MetaPhlAn's percentages.
+   They come from BAQLaVa v1.2.0-devel, whose database has no version. A sample
+   with no rows in `baqlava_vgb` had no viral genome bin reported.
 
 ## Licence
 
