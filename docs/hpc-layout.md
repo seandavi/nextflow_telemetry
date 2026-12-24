@@ -56,7 +56,7 @@ not want to wait out.
 
 | Variable | What | Alpine | Anvil | Bridges-2 |
 |---|---|---|---|---|
-| `NF_TEL_ACCOUNT` | SLURM account for wrapper and task jobs | `amc-general` | `cis240955` | `bio260102p` |
+| `NF_TEL_ACCOUNT` | SLURM account for wrapper and task jobs | `amc-general` | `bio260343` | `bio260102p` |
 | `NF_TEL_HOME` | Persistent root | `/projects/seda0001_amc/cmgd` | `/anvil/projects/x-$NF_TEL_ACCOUNT/cmgd` | `/ocean/projects/$NF_TEL_ACCOUNT/seandavi/cmgd` |
 | `NF_TEL_STORE` | Nextflow `storeDir` (DBs, refs), bound at `/keep/store` | `$NF_TEL_HOME/store` | `$NF_TEL_HOME/store` | `$NF_TEL_HOME/store` |
 | `NF_TEL_LOGS` | slurm/nf/nextflow logs per run | `$NF_TEL_HOME/job_logs` | `$NF_TEL_HOME/logs` | `$NF_TEL_HOME/logs` |
@@ -103,7 +103,12 @@ Anvil project space is per allocation (`/anvil/projects/x-<account>`), so
    `versions.yml`; storeDir skips a process only when every declared output
    exists) and `$NF_TEL_DAEMON` (client yaml, pinned `nextflow`, repo checkout)
    to the new project dir.
-3. Edit `NF_TEL_ACCOUNT` in `config/nf_tel.env.<cluster>`, sync, restart the daemon.
+3. Edit `NF_TEL_ACCOUNT` in `config/nf_tel.env.<cluster>` and merge.
+4. Make the same edit in `~/.nf_tel.env` on the cluster, then `just deploy-clients
+   <cluster>`. In the other order the deploy fetches the commit into the old
+   project's checkout and installs nf-client from the new one, which lacks it.
+5. Put the new `$NF_TEL_REPO` path in the watchdog's crontab lines; cron doesn't
+   read `~/.nf_tel.env` until the script runs.
 
 ## Adding a cluster (e.g. PSC Bridges-2)
 
