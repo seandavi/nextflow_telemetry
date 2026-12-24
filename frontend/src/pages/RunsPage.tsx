@@ -189,7 +189,7 @@ function RunDrawer({ runName, onClose }: { runName: string; onClose: () => void 
 }
 
 /** The runs table, with an explanation of each listed state that needs one. */
-export function RunsTable({ runs, onSelect, footer }: { runs: RunListItem[]; onSelect: (runName: string) => void; footer?: ReactNode }) {
+export function RunsTable({ runs, onSelect, footer, emptyMsg = 'No runs yet' }: { runs: RunListItem[]; onSelect: (runName: string) => void; footer?: ReactNode; emptyMsg?: string }) {
   const columns: Column<RunListItem>[] = [
     { key: 'run_name', label: 'Run', mono: true,
       render: (_, row) => (
@@ -222,7 +222,7 @@ export function RunsTable({ runs, onSelect, footer }: { runs: RunListItem[]; onS
           ))}
         </ul>
       )}
-      <DataTable<RunListItem> columns={columns} rows={runs} emptyMsg="No runs yet" />
+      <DataTable<RunListItem> columns={columns} rows={runs} emptyMsg={emptyMsg} />
       {footer}
     </Panel>
   )
@@ -231,16 +231,21 @@ export function RunsTable({ runs, onSelect, footer }: { runs: RunListItem[]; onS
 export default function RunsPage({ pollInterval = 30_000 }: { pollInterval?: number }) {
   const [page, setPage] = useState(0)
   const [data, setData] = useState<RunsListResponse | null>(null)
+  const [failed, setFailed] = useState(false)
   const [selected, setSelected] = useState<string | null>(null)
   const { tick, refresh, lastUpdated } = usePoll(pollInterval)
 
   useEffect(() => {
     let ignore = false
+    setFailed(false)
     api.runs.list({ limit: PAGE_SIZE, offset: page * PAGE_SIZE })
       .then(r => { if (!ignore) setData(r) })
-      .catch(console.error)
+      .catch(e => { console.error(e); if (!ignore) setFailed(true) })
     return () => { ignore = true }
   }, [page, tick])
+
+  // The last response may be for another page: never show its rows under this page's range.
+  const current = data?.offset === page * PAGE_SIZE ? data : null
 
   // Counted by the server over every run. Unknown ('—'), never a count of this page,
   // until it answers or when the Worker predates the counts.
@@ -271,7 +276,8 @@ export default function RunsPage({ pollInterval = 30_000 }: { pollInterval?: num
 
       {selected && <div style={{ marginBottom: 16 }}><RunDrawer key={selected} runName={selected} onClose={() => setSelected(null)} /></div>}
 
-      <RunsTable runs={data?.runs ?? []} onSelect={setSelected}
+      <RunsTable runs={current?.runs ?? []} onSelect={setSelected}
+        emptyMsg={current ? undefined : failed ? 'Could not load this page of runs. Refresh to try again.' : 'Loading…'}
         footer={data && <Pager page={page} pageSize={PAGE_SIZE} total={data.total} onPage={setPage} />} />
     </PageWrap>
   )

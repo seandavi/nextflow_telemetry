@@ -435,24 +435,30 @@ export class ProcessMetrics {
     const order = `utc_time desc, run_name collate "C", task_id collate "C"`;
     const cid = params.push(collectionId);
     const proc = params.push(opts.process);
-    const result = await this.rows(
-      `${taskRelation(NO_FILTER, params)}
-      select row_number() over (order by ${order}) as telemetry_id,
-             sample_id, run_name, utc_time, name as task_name, task_hash, status, exit_code, attempt,
-             count(*) over () as total_count
-        from x
+    const relation = taskRelation(NO_FILTER, params);
+    const matching = `from x
        where sample_id in (
                -- A task's tag carries the sample_id, or the readset_id for readset-keyed workflows.
                select cs.sample_id from collection_samples cs where cs.collection_id = $${cid}
                union all
                select s.readset_id from collection_samples cs join samples s using (sample_id)
                 where cs.collection_id = $${cid} and s.readset_id is not null)
-         and ${FAILED} and process = $${proc}${scope}
+         and ${FAILED} and process = $${proc}${scope}`;
+    const matchingParams = [...params];
+    const result = await this.rows(
+      `${relation}
+      select row_number() over (order by ${order}) as telemetry_id,
+             sample_id, run_name, utc_time, name as task_name, task_hash, status, exit_code, attempt,
+             count(*) over () as total_count
+        ${matching}
        order by ${order}
        limit $${params.push(opts.limit)} offset $${params.push(opts.offset)}`,
       params,
     );
-    const total = result.length ? result[0].total_count : 0;
+    // A page past the last row carries no window count: ask for it alone.
+    const total = result.length || opts.offset === 0
+      ? (result[0]?.total_count ?? 0)
+      : (await this.rows(`${relation} select count(*) as total_count ${matching}`, matchingParams))[0].total_count;
     const rows = result.map(({ total_count: _total, ...row }) => row);
     return { total, limit: opts.limit, offset: opts.offset, rows };
   }

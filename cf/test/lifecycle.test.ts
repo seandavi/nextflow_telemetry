@@ -643,9 +643,10 @@ describe("run classification", () => {
     ];
     for (const [i, [status, exit, submitted, heartbeat, log]] of runs.entries()) {
       await sql(
-        `insert into runs (run_name, workflow_id, status, wrapper_exit_code, claimed_at, submitted_at, last_heartbeat_at, nextflow_log_uploaded_at)
-         values ($1, $2, $3, $4, now() - $5::int * interval '1 minute', now() - $5::int * interval '1 minute',
-                 now() - $6::int * interval '1 minute', case when $7::boolean then now() end)`,
+        `insert into runs (run_name, workflow_id, status, wrapper_exit_code, claimed_at, submitted_at, last_heartbeat_at, nextflow_log_uploaded_at, completed_at)
+         values ($1, $2, $3::text, $4, now() - $5::int * interval '1 minute', now() - $5::int * interval '1 minute',
+                 now() - $6::int * interval '1 minute', case when $7::boolean then now() end,
+                 case when $3::text in ('completed', 'failed') then now() end)`,
         [`cc-${i}`, i % 2 ? "odd" : "even", status, exit, submitted, heartbeat, log],
       );
     }

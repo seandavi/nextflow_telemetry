@@ -150,6 +150,29 @@ try {
     await click('refresh')
     assert.match(text(), /Showing 51–60 of 60/)
   })
+  // --- runs: while a page is loading, or when it fails, the previous page's rows are not shown under its range ---
+  RESPONSES['/runs'] = pagedRuns(120)
+  await withPage('/src/pages/RunsPage.tsx', async () => {
+    let release
+    held['/runs'] = new Promise(r => { release = r })
+    await click('Next page')
+    assert.match(text(), /Showing 51–100 of 120/)
+    assert.match(text(), /Loading…/)
+    assert.doesNotMatch(text(), /paged-/, "page 1's rows are gone while page 2 loads")
+    release()
+    await settle()
+    button('Show run detail for wf 1 · paged-50 (paged-50)')
+    delete RESPONSES['/runs'] // 501: the next request fails
+    await click('Next page')
+    assert.match(text(), /Could not load this page of runs/)
+    assert.doesNotMatch(text(), /paged-/, "page 2's rows are not shown as page 3")
+    RESPONSES['/runs'] = pagedRuns(120)
+    await click('refresh')
+    button('Show run detail for wf 1 · aged-100 (paged-100)')
+    delete RESPONSES['/runs']
+    await click('refresh')
+    button('Show run detail for wf 1 · aged-100 (paged-100)') // a failed refresh keeps the same page's rows
+  })
   // --- runs: a Worker without the counts leaves them unknown instead of counting the page ---
   RESPONSES['/runs'] = pagedRuns(120)
   await withPage('/src/pages/RunsPage.tsx', async () => {

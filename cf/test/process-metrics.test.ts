@@ -214,6 +214,9 @@ describe("historical routes over task_events", () => {
     expect(pages.map((p) => [p.total, p.limit, p.offset])).toEqual([[5, 2, 0], [5, 2, 2], [5, 2, 4]]);
     expect(pages.map((p) => p.rows.map((r: any) => r.task_hash))).toEqual([["aa/1", "aa/2"], ["aa/3", "aa/4"], ["aa/5"]]);
     expect(pages[0].rows[0]).not.toHaveProperty("total_count");
+    // A page past the last row is empty but still counts every match.
+    expect(await page("&limit=2&offset=5")).toMatchObject({ total: 5, limit: 2, offset: 5, rows: [] });
+    expect((await body("/api/cohorts/CohortX/failures?process=NONE&offset=5")).json).toMatchObject({ total: 0, rows: [] });
     // Without paging parameters the route answers as before.
     expect(await page("")).toMatchObject({ total: 5, limit: 200, offset: 0, rows: { length: 5 } });
     CohortFailures.parse(pages[0]);

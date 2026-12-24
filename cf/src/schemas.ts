@@ -485,7 +485,7 @@ export const ProcessTimeline = z.looseObject({
 export const CohortFailures = z.looseObject({
   collection_id: z.string(),
   process: z.string(),
-  total: int.describe("Matching rows before pagination; 0 when offset is past the last row"),
+  total: int.describe("Matching rows before pagination, whatever the page"),
   limit: int,
   offset: int,
   rows: z.array(
