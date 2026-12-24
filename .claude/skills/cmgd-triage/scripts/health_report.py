@@ -29,7 +29,7 @@ DEFAULT_WORKFLOW_ID = None  # None = every active registration
 
 # Processes whose failures are expected background (retry-recovers or per-sample
 # ignore). See skill. Anything NOT here that fails notably is worth a look.
-OOM_RECOVER_PREFIXES = ("metaphlan",)          # exit 137, recovers on retry w/ more mem
+METAPHLAN = ("metaphlan",)                     # OOM recovers on retry w/ more mem; exit 1 is not OOM
 DOWNLOAD_NOISE = ("fasterq_dump",)             # SRA/ENA download flakiness -> retry/ignore/DLQ
 # These were fixed in 2.2.1 (KMA TMPDIR bug, exit 2). A *logic* failure here is a
 # regression; an infra-abort/OOM (killed task, retries) is not — discriminate below.
@@ -42,8 +42,10 @@ INFRA_ABORT_CODES = {"2147483647", "-1", "143"}
 
 
 def is_infra_abort(exit_code):
-    if str(exit_code) in INFRA_ABORT_CODES:
-        return True
+    return str(exit_code) in INFRA_ABORT_CODES or is_oom(exit_code)
+
+
+def is_oom(exit_code):
     try:
         return 137 <= int(exit_code) <= 140  # SIGKILL/OOM family
     except (TypeError, ValueError):
@@ -68,10 +70,19 @@ def get_or_none(api, path):
         raise
 
 
-def total_for(api, version, process, status, window_hours, limit=1):
-    q = (f"/api/metrics/processes/tasks?workflow_version={version}"
-         f"&process={process}&status={status}&window_hours={window_hours}&limit={limit}")
-    return get(api, q)
+def failed_attempts(api, version, process, exit_code, window_hours):
+    """Attempt numbers of a process's failures with this exit code. The API has no
+    exit-code filter, so read every page: other failures can fill the first one."""
+    attempts, offset, limit = set(), 0, 500
+    while True:
+        rows = get(api, f"/api/metrics/processes/tasks?workflow_version={version}"
+                        f"&process={process}&status=FAILED&window_hours={window_hours}"
+                        f"&limit={limit}&offset={offset}").get("rows", [])
+        attempts |= {t["attempt"] for t in rows
+                     if t["attempt"] and str(t["exit_code"]) == str(exit_code)}
+        if len(rows) < limit:
+            return sorted(attempts)
+        offset += limit
 
 
 REPO_API = "https://api.github.com/repos/seandavi/nextflow_telemetry"
@@ -201,12 +212,25 @@ def workflow_section(r, args, workflows, WORKFLOW_ID):
         r.say("  none")
     for row in sigs.get("rows", []):
         r.say(f"  {row['process']:<40} exit={row['exit_code']:<6} "
-              f"action={row['error_action']:<8} n={row['failures']}")
+              f"action={row['error_action'] or '-':<8} n={row['failures']}")
 
     # --- classify each failing process ---
     if sigs:
         r.say("")
         r.say("assessment:")
+    # metaphlan exit 1 mostly recovers on retry. Count the failures that were not retried
+    # (each is a sample without a profile); IGNORE, FINISH and no action are separate rows.
+    exit1_lost = {}
+    for row in sigs.get("rows", []):
+        if (row["process"].startswith(METAPHLAN) and str(row["exit_code"]) == "1"
+                and row["error_action"] != "RETRY"):
+            exit1_lost[row["process"]] = exit1_lost.get(row["process"], 0) + row["failures"]
+    for proc, n in exit1_lost.items():
+        msg = f"{proc}: {n} exit-1 failures not retried — not OOM; the samples have no profile (#299)"
+        if n >= args.min_unknown:
+            r.flag(f"{msg}, check the task logs")
+        else:
+            r.note(f"{msg}, below investigate threshold ({args.min_unknown})")
     for row in sigs.get("rows", []):
         proc, n, code = row["process"], row["failures"], row["exit_code"]
         if any(proc.startswith(p) for p in REGRESSION_ZERO):
@@ -218,12 +242,13 @@ def workflow_section(r, args, workflows, WORKFLOW_ID):
             else:
                 r.flag(f"{proc}: {n} FAILED with exit {code} — regression "
                        f"(fixed 2.2.1, expected 0)")
-        elif any(proc.startswith(p) for p in OOM_RECOVER_PREFIXES):
+        elif proc.startswith(METAPHLAN) and str(code) == "1":
+            if row["error_action"] == "RETRY":  # the rest are reported above
+                r.note(f"{proc}: {n} exit-1 failures, retried — not OOM")
+        elif proc.startswith(METAPHLAN) and is_oom(code):
             # healthy iff failures are attempt-1 only
-            tasks = total_for(api, version, proc, "FAILED", args.window_hours, limit=500)
-            attempts = sorted({t["attempt"] for t in tasks.get("rows", [])})
-            retried = [a for a in attempts if a and a >= 2]
-            if retried:
+            attempts = failed_attempts(api, version, proc, code, args.window_hours)
+            if any(a >= 2 for a in attempts):
                 r.flag(f"{proc}: {n} OOM failures include retries (attempts {attempts}) "
                        f"— memory scaling not keeping up")
             else:
