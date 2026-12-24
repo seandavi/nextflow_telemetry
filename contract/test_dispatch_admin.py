@@ -124,6 +124,8 @@ def test_dead_letter_list_and_filtered_requeue(api: httpx.Client, edge: httpx.Cl
     second = dead_letters(collection=names[1])
     assert second.total == 1 and second.items[0].workflow_pk == pks[1]
     job1 = item.job_id
+    failed = validate(schemas.JobList, api.get(f"workflows/{pks[0]}/jobs", params={"status": "failed"}))
+    assert [(j.job_id, j.failure_reason) for j in failed.items] == [(job1, item.reason)]
 
     requeued = validate(schemas.RequeuedDeadLetter, api.post("admin/requeue-dead-letter", json={"job_ids": [job1]}))
     assert requeued.requeued == 1

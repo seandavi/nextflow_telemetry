@@ -22,6 +22,7 @@ import json
 import sys
 import urllib.request
 import urllib.error
+import urllib.parse
 from datetime import datetime, timezone
 
 DEFAULT_API = "https://nf-telemetry.seandavi.workers.dev"
@@ -183,6 +184,9 @@ def workflow_section(r, args, workflows, WORKFLOW_ID):
             r.flag(f"dead-letter is {dlq_pct:.1f}% of this batch "
                    f"({js['dead_letter']}/{js['total']}) — over {args.dlq_pct}% threshold")
 
+        if js["dead_letter"]:
+            dead_letter_by_collection(r, args, wf)
+
     throughput(r, api, pk, js)
 
     # --- global stats ---
@@ -310,6 +314,37 @@ def daemons_section(r, args):
         r.say(f"  {d['agent_id']:<40} status={d.get('status')} "
               f"active_runs={d.get('active_runs')} last_seen={seen}{flagstr}")
 
+
+
+def dead_letter_by_collection(r, args, wf):
+    """Unresolved dead letters per collection, as a share of the collection's jobs in this
+    registration: a study that can't be profiled hides in the batch-wide rate (#299).
+    A sample in two collections counts in both."""
+    jobs, offset, limit = {}, 0, 1000
+    while True:
+        page = get(args.api, f"/api/admin/dead-letter?workflow_pk={wf['id']}&resolved=false"
+                             f"&limit={limit}&offset={offset}")
+        for d in page["items"]:
+            for c in d["collections"] or [None]:
+                jobs.setdefault(c, set()).add(d["job_id"])  # pages can overlap: count a job once
+        offset += limit
+        if offset >= page["total"]:
+            break
+    if not jobs:
+        return
+    r.say("dead letter by collection (unresolved/jobs):")
+    scope = urllib.parse.urlencode({"workflow_id": wf["workflow_id"], "workflow_version": wf["version"]})
+    for c, dead in sorted(jobs.items(), key=lambda kv: (-len(kv[1]), kv[0] or "")):
+        n = len(dead)
+        if c is None:
+            r.say(f"  {'(no collection)':<40} {n}")
+            continue
+        total = get(args.api, f"/api/cohorts/{urllib.parse.quote(c, safe='')}/summary?{scope}")["total_jobs"]
+        pct = 100.0 * n / total if total else 0.0
+        r.say(f"  {c:<40} {n}/{total} ({pct:.1f}%)")
+        if pct >= args.dlq_pct:
+            r.flag(f"{c}: dead-letter is {pct:.1f}% of its jobs ({n}/{total}) "
+                   f"— over {args.dlq_pct}% threshold")
 
 
 def throughput(r, api, pk, js):
@@ -454,7 +489,7 @@ def main():
     ap.add_argument("--version", default=None, help="override workflow version (default: active row's)")
     ap.add_argument("--window-hours", type=int, default=24)
     ap.add_argument("--daemon-stale-min", type=int, default=15)
-    ap.add_argument("--dlq-pct", type=float, default=3.0, help="flag if batch DLQ exceeds this %%")
+    ap.add_argument("--dlq-pct", type=float, default=3.0, help="flag if the batch's or a collection's DLQ reaches this %%")
     ap.add_argument("--fail-pct", type=float, default=8.0, help="flag if recent hourly failure %% exceeds this")
     ap.add_argument("--min-unknown", type=int, default=10, help="flag an unlisted failing process only at/above this count")
     ap.add_argument("--run-max-hours", type=int, default=18, help="note runs older than this")

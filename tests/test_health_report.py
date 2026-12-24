@@ -8,7 +8,7 @@ from __future__ import annotations
 import argparse
 import importlib.util
 from pathlib import Path
-from urllib.parse import parse_qs, urlsplit
+from urllib.parse import parse_qs, unquote, urlsplit
 
 import pytest
 
@@ -20,7 +20,7 @@ _spec.loader.exec_module(mod)
 PROC = "metaphlan_unknown_viruses_lists_full"
 
 
-def assess(monkeypatch, failures):
+def assess(monkeypatch, failures, jobs=0, dead=0):
     """Run the workflow section over (exit_code, error_action, attempt) failures, newest first."""
     signatures: dict[tuple, int] = {}
     for code, action, _ in failures:
@@ -30,8 +30,8 @@ def assess(monkeypatch, failures):
         url = urlsplit(path)
         q = parse_qs(url.query)
         if url.path.endswith("/job-summary"):
-            return {"completed": 0, "total": 0, "completion_pct": 0, "running": 0,
-                    "pending": 0, "failed": 0, "dead_letter": 0}
+            return {"completed": 0, "total": jobs, "completion_pct": 0, "running": 0,
+                    "pending": 0, "failed": dead, "dead_letter": dead}
         if url.path.endswith("/failure-signatures"):
             return {"rows": [{"process": PROC, "exit_code": c, "error_action": a, "failures": n}
                              for (c, a), n in signatures.items()]}
@@ -79,6 +79,51 @@ def test_retried_exit_1_is_only_noted_however_many(monkeypatch):
     r = assess(monkeypatch, [("1", "RETRY", 1)] * 619 + [("1", "RETRY", 2)] * 47 + [("1", "IGNORE", 3)] * 5)
     assert r.verdict() == "GREEN"
     assert len(r.notes) == 2
+
+
+def dead_letter_report(monkeypatch, letters, totals):
+    """Run the per-collection section over (job_id, collections) letters and jobs per collection."""
+    def fake_get(api, path, timeout=30):
+        url = urlsplit(path)
+        q = {k: v[0] for k, v in parse_qs(url.query).items()}
+        if url.path == "/api/admin/dead-letter":
+            assert (q["workflow_pk"], q["resolved"]) == ("7", "false")
+            offset, limit = int(q["offset"]), int(q["limit"])
+            return {"items": [{"job_id": j, "collections": c} for j, c in letters[offset:offset + limit]],
+                    "total": len(letters)}
+        assert q == {"workflow_id": "cmgd", "workflow_version": "2.3.0"}
+        _, _, _, collection, last = url.path.split("/")
+        assert last == "summary"
+        return {"total_jobs": totals[unquote(collection)]}
+
+    monkeypatch.setattr(mod, "get", fake_get)
+    r = mod.Report()
+    mod.dead_letter_by_collection(r, argparse.Namespace(api="", dlq_pct=3.0),
+                                  {"id": 7, "workflow_id": "cmgd", "version": "2.3.0"})
+    return r
+
+
+def test_dead_letter_by_collection_flags_only_collections_over_the_threshold(monkeypatch):
+    letters = [(i, ["Short/2013"]) for i in range(13)] + [(13, ["Short/2013", "Big_2020"]), (14, [])]
+    r = dead_letter_report(monkeypatch, letters, {"Short/2013": 292, "Big_2020": 1000})
+    assert [" ".join(line.split()) for line in r.lines[1:]] == [
+        "Short/2013 14/292 (4.8%)", "(no collection) 1", "Big_2020 1/1000 (0.1%)"]
+    assert r.attention == ["Short/2013: dead-letter is 4.8% of its jobs (14/292) — over 3.0% threshold"]
+
+
+def test_dead_letter_by_collection_reads_every_page_and_counts_a_job_once(monkeypatch):
+    letters = [(i, ["Big_2020"]) for i in range(1000)] + [(999, ["Big_2020"]), (1000, ["Big_2020"])]
+    r = dead_letter_report(monkeypatch, letters, {"Big_2020": 100_000})
+    assert r.lines[1].split() == ["Big_2020", "1001/100000", "(1.0%)"]
+
+
+def test_workflow_section_breaks_dead_letters_down_when_there_are_any(monkeypatch):
+    calls = []
+    monkeypatch.setattr(mod, "dead_letter_by_collection", lambda r, args, wf: calls.append(wf["id"]))
+    assess(monkeypatch, [])
+    assert calls == []
+    assess(monkeypatch, [], jobs=100, dead=1)
+    assert calls == [7]
 
 
 def test_metaphlan_task_with_no_exit_code_is_an_abort_not_oom(monkeypatch):

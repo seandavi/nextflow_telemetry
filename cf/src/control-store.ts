@@ -625,7 +625,7 @@ export class ControlStore {
     return this.rows(
       `select j.id as job_id,
               case when w.sample_key = 'readset_id' then s.readset_id else j.sample_id end as sample_key,
-              j.status, j.completed_at, s.sample_id, s.readset_id, s.ncbi_accession,
+              j.status, j.completed_at, j.failure_reason, s.sample_id, s.readset_id, s.ncbi_accession,
               ${COLLECTIONS_OF("j.sample_id")} as collections
          from jobs j join workflows w on w.id = j.workflow_pk
               left join samples s on s.sample_id = j.sample_id
