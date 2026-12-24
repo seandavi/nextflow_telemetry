@@ -5,7 +5,8 @@ this registry. Frozen dataclass, not pydantic: developer-authored config, not an
 untrusted trust boundary.
 
 A spec's ``subpath`` is relative to the branch dir (``full_data``/``rarefied_data``)
-when ``branched`` is True, or to the sample root otherwise. ``tags`` are columns
+when ``branched`` is True, or to the sample root otherwise; ``{key}`` in it stands
+for the sample key (``OutputSpec.path``). ``tags`` are columns
 the engine sets on every row of the spec (they override the common columns).
 An ``indexed`` spec isn't loaded: the object gets one index row (key, size,
 sha256, parsed row count) instead, which is how HUMAnN gene families are handled (#228).
@@ -32,6 +33,9 @@ class OutputSpec:
     branched: bool = True
     indexed: bool = False
     skip_param: str | None = None
+
+    def path(self, sample_key: str) -> str:
+        return self.subpath.format(key=sample_key)
 
 
 # Outputs every registration so far publishes: the main MetaPhlAn pass, bracken,
@@ -107,11 +111,13 @@ SPECS: dict[tuple[str, str], list[OutputSpec]] = {
     ("cmgd_humann4a1", "2.3.0"): CORE + humann(
         "humann4.0.0a1", "mpa4.1.1_vOct22",
         "out_2_genefamilies.tsv.gz", "out_4_pathabundance.tsv.gz", None),
-    # Same bundle files as a1. BAQLaVa (baqlava/<key>_BAQLaVa_profile.txt) and the
-    # reaction tables are delivered (deliver.py) but have no lake table.
+    # Same bundle files as a1, plus BAQLaVa. The reaction tables are delivered
+    # (deliver.py) but have no lake table.
     ("cmgd_humann4a2", "2.4.2"): CORE + humann(
         "humann4.0.0a2", "mpa4.1.1_vOct22",
-        "out_2_genefamilies.tsv.gz", "out_4_pathabundance.tsv.gz", None),
+        "out_2_genefamilies.tsv.gz", "out_4_pathabundance.tsv.gz", None) + [
+        OutputSpec("baqlava/{key}_BAQLaVa_profile.txt", "baqlava_vgb",
+                   parsers.parse_baqlava_profile, branched=False, skip_param="skip_baqlava")],
 }
 
 BRANCHES = ("full_data", "rarefied_data")

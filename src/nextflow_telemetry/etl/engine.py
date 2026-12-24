@@ -9,6 +9,7 @@ import json
 import logging
 import time
 from collections import defaultdict
+from collections.abc import Collection
 from concurrent.futures import ThreadPoolExecutor, as_completed
 
 import duckdb
@@ -61,17 +62,17 @@ def next_window(con: duckdb.DuckDBPyConnection, reg: Registration, todo: list[Co
     return window
 
 
-def _collect(reg: Registration, job: CompletedJob,
-             profile: str) -> tuple[dict[str, list[dict]], set[str]] | None:
-    """Fetch and parse one sample's outputs: (rows by table, the pipeline's skip_*
-    parameters that explain outputs not fetched); None if unpublished. Raises
-    StorageError unless every output that wasn't skipped was read."""
+def _collect(reg: Registration, job: CompletedJob, profile: str,
+             tables: Collection[str] | None = None) -> tuple[dict[str, list[dict]], set[str]] | None:
+    """Fetch and parse one sample's outputs (only those of ``tables``, if given): (rows
+    by table, the pipeline's skip_* parameters that explain outputs not fetched); None
+    if unpublished. Raises StorageError unless every output that wasn't skipped was read."""
     prefix = source.locate(reg.workflow_id, reg.version, job.sample_key)
     if prefix is None:
         return None
     manifest = source.require(prefix, "manifest.json")
-    # The manifest records skip_humann and skip_rarefied; skip_kraken and
-    # skip_resistome are only in the registration's params.
+    # The manifest records skip_humann and skip_rarefied; skip_kraken,
+    # skip_resistome and skip_baqlava are only in the registration's params.
     params = {**reg.params, **(json.loads(manifest).get("parameters") or {})}
     skipped: set[str] = set()
 
@@ -100,25 +101,61 @@ def _collect(reg: Registration, job: CompletedJob,
 
     rows_by_table: dict[str, list[dict]] = defaultdict(list)
     for spec in SPECS[(reg.workflow_id, reg.version)]:
+        if tables is not None and spec.table not in tables:
+            continue
         if spec.table == "qc_metrics":
             # The manifest's own profile/bundle win over the registration's.
             rows_by_table["qc_metrics"].append({**common, **qc_row})
             continue
         if skips(spec.skip_param):
             continue
+        subpath = spec.path(job.sample_key)
         for p, branch in branch_dirs if spec.branched else [(prefix, {})]:
-            data = source.require(p, spec.subpath)
+            data = source.require(p, subpath)
             if spec.indexed:  # the object's index row, not its contents
                 tags = {**common, **branch, **spec.tags}
                 rows_by_table[spec.table].append({
                     **tags, "branch": tags.get("data_type"),
-                    "key": f"{p}/{spec.subpath}".removeprefix(f"{base}/"),
+                    "key": f"{p}/{subpath}".removeprefix(f"{base}/"),
                     "size": len(data), "sha256": hashlib.sha256(data).hexdigest(),
                     "rows": sum(1 for _ in spec.parser(data))})
             else:
                 rows_by_table[spec.table].extend(
                     {**common, **branch, **spec.tags, **r} for r in spec.parser(data))
     return rows_by_table, skipped
+
+
+def _stage_batch(con: duckdb.DuckDBPyConnection, reg: Registration, batch: list[CompletedJob],
+                 summary: dict, tables: Collection[str] | None = None) -> list[CompletedJob]:
+    """Collect ``batch`` into the staging tables; returns the jobs that were staged and
+    counts the others in ``summary``."""
+    profile = reg.params.get("metaphlan_profile", DEFAULT_METAPHLAN_PROFILE)
+    lake.drop_stage(con)
+    staged = []
+    # Fetching is rclone-bound (~0.4 s per object), so samples are fetched and
+    # parsed in parallel; staging stays on the one DuckDB connection, in
+    # completion order so one slow sample doesn't buffer the rest in memory.
+    with ThreadPoolExecutor(FETCH_WORKERS) as pool:
+        futures = {pool.submit(_collect, reg, j, profile, tables): j for j in batch}
+        for fut in as_completed(futures):
+            j = futures[fut]
+            try:
+                collected = fut.result()
+            except source.StorageError as e:
+                logger.warning("%s/%s %s: not ingested: %s", reg.workflow_id, reg.version,
+                               j.sample_key, e)
+                summary["failed"] += 1
+                continue
+            if collected is None:
+                summary["skipped_unpublished"] += 1
+                continue
+            rows_by_table, skipped = collected
+            for param in skipped:
+                summary["skipped_outputs"][param] += 1
+            for table, rows in rows_by_table.items():
+                lake.stage(con, table, rows)
+            staged.append(j)
+    return staged
 
 
 def process(con: duckdb.DuckDBPyConnection, reg: Registration, jobs: list[CompletedJob],
@@ -130,7 +167,6 @@ def process(con: duckdb.DuckDBPyConnection, reg: Registration, jobs: list[Comple
     the batch entirely, so it stays pending and the next run retries it."""
     if (reg.workflow_id, reg.version) not in SPECS:
         raise ValueError(f"no OutputSpec registered for {reg.workflow_id} {reg.version}")
-    profile = reg.params.get("metaphlan_profile", DEFAULT_METAPHLAN_PROFILE)
     label = f"{reg.workflow_id}/{reg.version}"
     ingested = lake.ingested_keys(con, reg.workflow_id, reg.version)
 
@@ -139,31 +175,7 @@ def process(con: duckdb.DuckDBPyConnection, reg: Registration, jobs: list[Comple
                      "tables": defaultdict(int), "runs": []}
     start = time.monotonic()
     for i in range(0, len(jobs), batch_size):
-        lake.drop_stage(con)
-        batch = jobs[i:i + batch_size]
-        staged = []
-        # Fetching is rclone-bound (~0.4 s per object), so samples are fetched and
-        # parsed in parallel; staging stays on the one DuckDB connection, in
-        # completion order so one slow sample doesn't buffer the rest in memory.
-        with ThreadPoolExecutor(FETCH_WORKERS) as pool:
-            futures = {pool.submit(_collect, reg, j, profile): j for j in batch}
-            for fut in as_completed(futures):
-                j = futures[fut]
-                try:
-                    collected = fut.result()
-                except source.StorageError as e:
-                    logger.warning("%s %s: not ingested: %s", label, j.sample_key, e)
-                    summary["failed"] += 1
-                    continue
-                if collected is None:
-                    summary["skipped_unpublished"] += 1
-                    continue
-                rows_by_table, skipped = collected
-                for param in skipped:
-                    summary["skipped_outputs"][param] += 1
-                for table, rows in rows_by_table.items():
-                    lake.stage(con, table, rows)
-                staged.append(j)
+        staged = _stage_batch(con, reg, jobs[i:i + batch_size], summary)
         if not staged:
             continue
         keys = [j.sample_key for j in staged]
@@ -186,4 +198,43 @@ def process(con: duckdb.DuckDBPyConnection, reg: Registration, jobs: list[Comple
     summary["skipped_outputs"] = dict(summary["skipped_outputs"])
     summary["seconds"] = round(time.monotonic() - start, 1)
     summary["rows_per_s"] = round(sum(summary["tables"].values()) / max(summary["seconds"], 0.1))
+    return summary
+
+
+def backfill(con: duckdb.DuckDBPyConnection, reg: Registration, table: str,
+             limit: int | None = None, batch_size: int = BATCH_SIZE, dry_run: bool = False) -> dict:
+    """Fill one new ``table`` for a registration's samples that are already in the lake,
+    reading only that table's outputs and writing only that table.
+
+    The samples are the ingested ones with no row in it, so a run after a failure
+    carries on, and one with nothing left to add writes nothing. A sample whose output
+    has no rows or was skipped (``no_rows``) can't be told from one not filled yet, so every run reads
+    it again. ``dry_run`` reads and counts the same but doesn't write; it works on a
+    read-only connection. The rows get the ids of the sample's qc_metrics row."""
+    label = f"{reg.workflow_id}/{reg.version}"
+    if table not in {s.table for s in SPECS.get((reg.workflow_id, reg.version), [])}:
+        raise ValueError(f"no OutputSpec of {label} writes {table!r}")
+    todo = [CompletedJob(r["sample_key"], None, r["sample_id"], r["readset_id"],
+                         (r["study_name"],) if r["study_name"] else ())
+            for r in lake.samples_without(con, reg.workflow_id, reg.version, table)]
+    summary: dict = {"table": table, "dry_run": dry_run, "samples_without_rows": len(todo),
+                     "filled": 0, "no_rows": 0, "failed": 0, "skipped_unpublished": 0,
+                     "skipped_outputs": defaultdict(int), "rows": 0, "runs": []}
+    todo = todo[:limit]
+    for i in range(0, len(todo), batch_size):
+        staged = _stage_batch(con, reg, todo[i:i + batch_size], summary, {table})
+        lake.stage(con, table, [])  # exists even if every sample failed or was skipped
+        rows, filled = con.execute(
+            f"SELECT count(*), count(DISTINCT sample_key) FROM stage_{table}").fetchall()[0]
+        if rows and not dry_run:
+            with ops.run(con, source=lake.SOURCE.name, target=f"lake.{lake.SCHEMA}.{table}",
+                         version=label) as r:
+                r.rows = sum(lake.write_batch(con, r, reg.workflow_id, reg.version,
+                                              [j.sample_key for j in staged], [table]).values())
+            summary["runs"].append(r.run_id)
+        summary["rows"] += rows
+        summary["filled"] += filled
+        summary["no_rows"] += len(staged) - filled
+    lake.drop_stage(con)
+    summary["skipped_outputs"] = dict(summary["skipped_outputs"])
     return summary

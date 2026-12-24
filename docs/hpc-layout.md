@@ -200,6 +200,9 @@ tmux kill-session -t nf                                             # stop
 tail -f $NF_TEL_DAEMON/daemon.log
 ```
 
+On SIGHUP (what `kill-session` sends) or SIGTERM the daemon reports itself
+`stopped` and exits within 3 seconds, even if the server doesn't answer.
+
 Update with `just deploy-clients <cluster>` from a workstation, not by hand: it
 installs nf-client from `git+file://$NF_TEL_REPO@<sha>`, so the heartbeat's
 `nf_client_version` reads `<version>+<sha7>` and the daily health report can
