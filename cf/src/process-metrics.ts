@@ -419,8 +419,8 @@ export class ProcessMetrics {
   /** null when there is no such collection (404). */
   async cohortFailures(
     collectionId: string,
-    opts: { process: string; workflowId: string | null; workflowVersion: string | null; allWorkflows: boolean; limit: number },
-  ): Promise<Row[] | null> {
+    opts: { process: string; workflowId: string | null; workflowVersion: string | null; allWorkflows: boolean; limit: number; offset: number },
+  ): Promise<Row | null> {
     const known = await this.db.query("select 1 from collections where collection_id = $1", [collectionId]);
     if (known.rowCount === 0) return null;
 
@@ -435,10 +435,11 @@ export class ProcessMetrics {
     const order = `utc_time desc, run_name collate "C", task_id collate "C"`;
     const cid = params.push(collectionId);
     const proc = params.push(opts.process);
-    return this.rows(
+    const result = await this.rows(
       `${taskRelation(NO_FILTER, params)}
       select row_number() over (order by ${order}) as telemetry_id,
-             sample_id, run_name, utc_time, name as task_name, task_hash, status, exit_code, attempt
+             sample_id, run_name, utc_time, name as task_name, task_hash, status, exit_code, attempt,
+             count(*) over () as total_count
         from x
        where sample_id in (
                -- A task's tag carries the sample_id, or the readset_id for readset-keyed workflows.
@@ -448,8 +449,11 @@ export class ProcessMetrics {
                 where cs.collection_id = $${cid} and s.readset_id is not null)
          and ${FAILED} and process = $${proc}${scope}
        order by ${order}
-       limit $${params.push(opts.limit)}`,
+       limit $${params.push(opts.limit)} offset $${params.push(opts.offset)}`,
       params,
     );
+    const total = result.length ? result[0].total_count : 0;
+    const rows = result.map(({ total_count: _total, ...row }) => row);
+    return { total, limit: opts.limit, offset: opts.offset, rows };
   }
 }

@@ -218,6 +218,7 @@ export const Run = z.looseObject({
 
 export const RunList = z.object({
   total: z.number().int(),
+  classification_counts: z.record(z.string(), z.number().int()).describe("Runs per classification over all `total` matching runs, not just this page"),
   runs: z.array(Run),
   limit: z.number().int(),
   offset: z.number().int(),
@@ -480,6 +481,9 @@ export const ProcessTimeline = z.looseObject({
 export const CohortFailures = z.looseObject({
   collection_id: z.string(),
   process: z.string(),
+  total: int.describe("Matching rows before pagination; 0 when offset is past the last row"),
+  limit: int,
+  offset: int,
   rows: z.array(
     z.looseObject({
       telemetry_id: int,

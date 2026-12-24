@@ -1,4 +1,4 @@
-import { Fragment, useState, useEffect } from 'react'
+import { Fragment, ReactNode, useState, useEffect } from 'react'
 import { T } from '../tokens'
 import { usePoll, fmtUpdated } from '../lib/usePoll'
 import { fmtNum } from '../lib/format'
@@ -10,8 +10,11 @@ import DataTable, { Column } from '../components/DataTable'
 import Badge, { BadgeVariant } from '../components/Badge'
 import Panel from '../components/Panel'
 import PageWrap from '../components/PageWrap'
+import Pager from '../components/Pager'
 import TaskLogViewer from '../components/TaskLogViewer'
-import type { FailedTask, RunListItem, RunDetail } from '../types'
+import type { FailedTask, RunListItem, RunDetail, RunsListResponse } from '../types'
+
+const PAGE_SIZE = 50
 
 // Map the server-derived run classification to a badge colour.
 function classVariant(c: string): BadgeVariant {
@@ -186,7 +189,7 @@ function RunDrawer({ runName, onClose }: { runName: string; onClose: () => void 
 }
 
 /** The runs table, with an explanation of each listed state that needs one. */
-export function RunsTable({ runs, onSelect }: { runs: RunListItem[]; onSelect: (runName: string) => void }) {
+export function RunsTable({ runs, onSelect, footer }: { runs: RunListItem[]; onSelect: (runName: string) => void; footer?: ReactNode }) {
   const columns: Column<RunListItem>[] = [
     { key: 'run_name', label: 'Run', mono: true,
       render: (_, row) => (
@@ -220,24 +223,31 @@ export function RunsTable({ runs, onSelect }: { runs: RunListItem[]; onSelect: (
         </ul>
       )}
       <DataTable<RunListItem> columns={columns} rows={runs} emptyMsg="No runs yet" />
+      {footer}
     </Panel>
   )
 }
 
 export default function RunsPage({ pollInterval = 30_000 }: { pollInterval?: number }) {
-  const [runs, setRuns] = useState<RunListItem[]>([])
+  const [page, setPage] = useState(0)
+  const [data, setData] = useState<RunsListResponse | null>(null)
   const [selected, setSelected] = useState<string | null>(null)
   const { tick, refresh, lastUpdated } = usePoll(pollInterval)
 
   useEffect(() => {
-    api.runs.list({ limit: 100 }).then(r => setRuns(r.runs)).catch(console.error)
-  }, [tick])
+    let ignore = false
+    api.runs.list({ limit: PAGE_SIZE, offset: page * PAGE_SIZE })
+      .then(r => { if (!ignore) setData(r) })
+      .catch(console.error)
+    return () => { ignore = true }
+  }, [page, tick])
 
-  const counts = runs.reduce<Record<string, number>>((acc, r) => {
-    acc[r.classification] = (acc[r.classification] ?? 0) + 1
-    return acc
-  }, {})
-  const attention = (counts['wrapper-failed'] ?? 0) + (counts['ended-no-log'] ?? 0) + (counts['stalled'] ?? 0)
+  // Counted by the server over every run. Unknown ('—'), never a count of this page,
+  // until it answers or when the Worker predates the counts.
+  const counts = data?.classification_counts
+  const count = (...states: string[]) => counts && states.reduce((n, s) => n + (counts[s] ?? 0), 0)
+  const kpi = (n: number | undefined) => n === undefined ? '—' : fmtNum(n)
+  const attention = count('wrapper-failed', 'ended-no-log', 'stalled')
 
   return (
     <PageWrap>
@@ -251,17 +261,18 @@ export default function RunsPage({ pollInterval = 30_000 }: { pollInterval?: num
       </div>
 
       <div style={{ display: 'flex', gap: 12, marginBottom: 16, flexWrap: 'wrap' }}>
-        <KPICard label="Runs" value={fmtNum(runs.length)} accent={T.blue} />
-        <KPICard label="Completed" value={fmtNum(counts['completed'] ?? 0)} accent={T.green} />
-        <KPICard label="Active" value={fmtNum(counts['active'] ?? 0)} accent={T.accent} />
-        <KPICard label="Needs attention" value={fmtNum(attention)}
+        <KPICard label="Runs" value={kpi(data?.total)} accent={T.blue} />
+        <KPICard label="Completed" value={kpi(count('completed'))} accent={T.green} />
+        <KPICard label="Active" value={kpi(count('active'))} accent={T.accent} />
+        <KPICard label="Needs attention" value={kpi(attention)}
           sub="wrapper-failed / ended-no-log / stalled" accent={attention ? T.red : T.muted}
-          status={attention ? 'bad' : 'ok'} statusLabel={attention ? 'Needs attention' : 'None'} />
+          status={attention === undefined ? undefined : attention ? 'bad' : 'ok'} statusLabel={attention ? 'Needs attention' : 'None'} />
       </div>
 
       {selected && <div style={{ marginBottom: 16 }}><RunDrawer key={selected} runName={selected} onClose={() => setSelected(null)} /></div>}
 
-      <RunsTable runs={runs} onSelect={setSelected} />
+      <RunsTable runs={data?.runs ?? []} onSelect={setSelected}
+        footer={data && <Pager page={page} pageSize={PAGE_SIZE} total={data.total} onPage={setPage} />} />
     </PageWrap>
   )
 }

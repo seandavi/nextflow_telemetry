@@ -1,4 +1,4 @@
-// Failure-triage regression checks (#120): `npm run check`.
+// Failure-triage (#120) and server-side paging (#118) regression checks: `npm run check`.
 // Mounts the pages in happy-dom with a stubbed API and clicks through to the logs.
 import assert from 'node:assert/strict'
 import { Window } from 'happy-dom'
@@ -28,6 +28,29 @@ const RESPONSES = {
   '/metrics/processes/tasks': { total: 0, rows: [] },
 }
 
+// Server-paged lists: a response may be a function of the query parameters.
+const pageOf = (n, params, row) => {
+  const [limit, offset] = [Number(params.limit), Number(params.offset ?? 0)]
+  return { total: n, limit, offset, rows: Array.from({ length: Math.max(0, Math.min(limit, n - offset)) }, (_, i) => row(offset + i)) }
+}
+const pagedRuns = (n, extra) => (params) => {
+  const { rows, ...page } = pageOf(n, params, i => ({ ...run, run_name: `paged-${i}` }))
+  return { ...page, ...extra, runs: rows }
+}
+const cohortFailure = (process) => (i) => ({
+  telemetry_id: i + 1, sample_id: `${process}-${i}`, run_name: RUN, utc_time: '2026-12-01T00:00:00Z', task_name: null,
+  task_hash: null, status: 'FAILED', exit_code: '1', attempt: 1,
+})
+const COHORT_RESPONSES = {
+  '/cohorts': [{ collection_id: 'C1', source: 'manual', label: null, sample_count: 3 }],
+  '/cohorts/leaderboard': [],
+  '/cohorts/C1/summary': {
+    collection_id: 'C1', source: 'manual', label: null, sample_count: 3, samples_completed: 0, total_jobs: 0,
+    job_status_counts: {}, completion_pct: 0,
+    failure_by_process: ['KNEADDATA', 'HUMANN'].map(process => ({ process, failed_count: 120, sample_count: 3 })),
+  },
+}
+
 const window = new Window({ url: 'http://localhost/metrics?window_hours=6' })
 for (const k of ['window', 'document', 'history', 'sessionStorage', 'localStorage']) {
   Object.defineProperty(globalThis, k, { value: k === 'window' ? window : window[k], configurable: true })
@@ -40,7 +63,8 @@ globalThis.fetch = async (url) => {
   const path = pathname.replace(/^\/api(?=\/)/, '').replace(/\/$/, '')
   requests.push({ path, params: Object.fromEntries(searchParams) })
   await held[path]
-  return path in RESPONSES ? Response.json(RESPONSES[path]) : Response.json({}, { status: 501 })
+  const response = RESPONSES[path]
+  return response ? Response.json(typeof response === 'function' ? response(Object.fromEntries(searchParams)) : response) : Response.json({}, { status: 501 })
 }
 
 const { act, createElement: h } = await import('react')
@@ -53,7 +77,8 @@ const button = (name) => {
 }
 const click = async (name) => { act(() => button(name).click()); await settle() }
 const text = () => document.body.textContent
-const lastTasksRequest = () => requests.filter(r => r.path === '/metrics/processes/tasks').at(-1)?.params
+const lastRequest = (path) => requests.filter(r => r.path === path).at(-1)?.params
+const lastTasksRequest = () => lastRequest('/metrics/processes/tasks')
 
 const vite = await createServer({
   root: new URL('..', import.meta.url).pathname, appType: 'custom', logLevel: 'error',
@@ -104,6 +129,59 @@ try {
     await click('Failures')
     await click('Tasks')
     assert.deepEqual(lastTasksRequest(), { window_hours: '6', limit: '50', offset: '0' }, 'the tab button opens an unfiltered list')
+  })
+
+  // --- runs: paged by the server, KPIs from its counts over every run ---
+  RESPONSES['/runs'] = pagedRuns(120, { classification_counts: { completed: 70, active: 9, 'wrapper-failed': 20, 'ended-no-log': 11, stalled: 7, failed: 3 } })
+  await withPage('/src/pages/RunsPage.tsx', async () => {
+    assert.deepEqual(lastRequest('/runs'), { limit: '50' })
+    assert.match(text(), /Runs120Completed70Active9Needs attention38/)
+    assert.match(text(), /Showing 1–50 of 120/)
+    assert.equal(button('Previous page').disabled, true)
+    await click('Next page')
+    assert.deepEqual(lastRequest('/runs'), { limit: '50', offset: '50' })
+    button('Show run detail for wf 1 · paged-50 (paged-50)')
+    await click('Last page')
+    assert.match(text(), /Showing 101–120 of 120/)
+    assert.match(text(), /Runs120Completed70/, 'the KPIs do not change with the page')
+    assert.equal(button('Next page').disabled, true)
+    // The list shrinks under the reader: the page steps back to the last one.
+    RESPONSES['/runs'] = pagedRuns(60, { classification_counts: { completed: 60 } })
+    await click('refresh')
+    assert.match(text(), /Showing 51–60 of 60/)
+  })
+  // --- runs: a Worker without the counts leaves them unknown instead of counting the page ---
+  RESPONSES['/runs'] = pagedRuns(120)
+  await withPage('/src/pages/RunsPage.tsx', async () => {
+    assert.match(text(), /Runs120Completed—Active—Needs attention—/)
+  })
+
+  // --- cohort failures: total and pages from the server, back to page 1 on another process ---
+  Object.assign(RESPONSES, COHORT_RESPONSES)
+  const FAILURES = '/cohorts/C1/failures'
+  RESPONSES[FAILURES] = (params) => pageOf(120, params, cohortFailure(params.process))
+  const processRow = async (name) => {
+    act(() => [...document.querySelectorAll('button')].find(b => b.textContent.startsWith(name)).click())
+    await settle()
+  }
+  await withPage('/src/pages/CohortsPage.tsx', async () => {
+    await processRow('KNEADDATA')
+    assert.deepEqual(lastRequest(FAILURES), { process: 'KNEADDATA', limit: '50' })
+    assert.match(text(), /120 tasks/)
+    await click('Next page')
+    assert.deepEqual(lastRequest(FAILURES), { process: 'KNEADDATA', limit: '50', offset: '50' })
+    assert.match(text(), /KNEADDATA-50/)
+    assert.match(text(), /Showing 51–100 of 120/)
+    await processRow('HUMANN')
+    assert.deepEqual(lastRequest(FAILURES), { process: 'HUMANN', limit: '50' })
+    assert.match(text(), /Showing 1–50 of 120/)
+  })
+  // --- cohort failures: a Worker without the total shows "at least" and no pager ---
+  RESPONSES[FAILURES] = (params) => ({ rows: pageOf(120, params, cohortFailure(params.process)).rows })
+  await withPage('/src/pages/CohortsPage.tsx', async () => {
+    await processRow('KNEADDATA')
+    assert.match(text(), /50\+ tasks/)
+    assert.doesNotMatch(text(), /Showing/)
   })
 } finally {
   await vite.close()

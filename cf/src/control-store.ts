@@ -1193,14 +1193,31 @@ export class ControlStore {
       where.push(`workflow_id = $${args.length}`);
     }
     const w = where.length ? `where ${where.join(" and ")}` : "";
-    const total = (await this.first(`select count(*) as n from runs ${w}`, args))!.n as number;
+    const now = Date.now();
+    // Count every matching run by classification. Each group is one combination of the facts
+    // classifyRun reads, so classifying a representative row classifies the whole group.
+    const groups = await this.rows(
+      `select status, wrapper_exit_code, max(nextflow_log_uploaded_at) as nextflow_log_uploaded_at,
+              max(last_heartbeat_at) as last_heartbeat_at, max(coalesce(submitted_at, claimed_at)) as submitted_at,
+              count(*) as n
+         from runs ${w}
+        group by status, wrapper_exit_code, nextflow_log_uploaded_at is null, last_heartbeat_at is null,
+                 coalesce(last_heartbeat_at, submitted_at, claimed_at) < $${args.length + 1}::timestamptz`,
+      [...args, new Date(now - RUN_STALE_MS).toISOString()],
+    );
+    const classification_counts: Record<string, number> = {};
+    let total = 0;
+    for (const g of groups) {
+      const c = classifyRun(g, now);
+      classification_counts[c] = (classification_counts[c] ?? 0) + g.n;
+      total += g.n;
+    }
     const rows = await this.rows(
       `select ${RUN_COLUMNS} from runs ${w} order by claimed_at desc nulls last, run_name desc
         limit $${args.length + 1} offset $${args.length + 2}`,
       [...args, opts.limit, opts.offset],
     );
-    const now = Date.now();
-    return { total, runs: rows.map((r) => ({ ...r, classification: classifyRun(r, now) })) };
+    return { total, classification_counts, runs: rows.map((r) => ({ ...r, classification: classifyRun(r, now) })) };
   }
 
   async getRun(runName: string): Promise<Row | null> {

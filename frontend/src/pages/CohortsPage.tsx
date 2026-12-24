@@ -5,6 +5,7 @@ import { usePoll, fmtUpdated } from '../lib/usePoll'
 import { exitLabel } from '../lib/legibility'
 import { api, API_BASE, unless501, NOT_AVAILABLE, type NotAvailableValue } from '../lib/api'
 import PageWrap from '../components/PageWrap'
+import Pager from '../components/Pager'
 import Panel from '../components/Panel'
 import SectionHeader from '../components/SectionHeader'
 import Btn from '../components/Btn'
@@ -14,10 +15,12 @@ import type {
   CohortLeaderboardRow,
   CohortSummaryResponse,
   CohortFailureRow,
+  CohortFailuresResponse,
   WorkflowResponse,
 } from '../types'
 
 const STALL_DAYS = 7
+const FAILURES_PAGE_SIZE = 50
 
 function isStalled(r: CohortLeaderboardRow): boolean {
   if (r.samples_remaining <= 0) return false            // nothing left to do
@@ -268,6 +271,13 @@ function FailuresTable({ rows, loading }: { rows: CohortFailureRow[]; loading: b
   )
 }
 
+/** A Worker older than #118 sends no total; a full page then means "at least this many". */
+function taskCount({ total, rows }: CohortFailuresResponse): string {
+  const n = total ?? rows.length
+  const more = total === undefined && rows.length >= FAILURES_PAGE_SIZE ? '+' : ''
+  return `${fmtNum(n)}${more} task${n !== 1 ? 's' : ''}`
+}
+
 export default function CohortsPage({ pollInterval = 30_000 }: { pollInterval?: number }) {
   const { tick, refresh, lastUpdated } = usePoll(pollInterval)
 
@@ -278,7 +288,8 @@ export default function CohortsPage({ pollInterval = 30_000 }: { pollInterval?: 
   const [workflowKey, setWorkflowKey] = useState<string>('')  // "wf_id|version" or ""
   const [summary, setSummary] = useState<CohortSummaryResponse | null>(null)
   const [selectedProcess, setSelectedProcess] = useState<string>('')
-  const [failures, setFailures] = useState<CohortFailureRow[] | NotAvailableValue>([])
+  const [failures, setFailures] = useState<CohortFailuresResponse | NotAvailableValue | null>(null)
+  const [failuresPage, setFailuresPage] = useState(0)
   const [loadingFailures, setLoadingFailures] = useState(false)
 
   useEffect(() => {
@@ -306,7 +317,8 @@ export default function CohortsPage({ pollInterval = 30_000 }: { pollInterval?: 
   useEffect(() => {
     setSummary(null)
     setSelectedProcess('')
-    setFailures([])
+    setFailures(null)
+    setFailuresPage(0)
   }, [selectedCohort, workflowKey])
 
   // Refresh the summary on every relevant change, including poll ticks.
@@ -331,12 +343,21 @@ export default function CohortsPage({ pollInterval = 30_000 }: { pollInterval?: 
     if (!selectedCohort || !selectedProcess) return
     let ignore = false
     setLoadingFailures(true)
-    unless501(api.cohorts.failures(selectedCohort, selectedProcess, wfFilter).then(r => r.rows))
-      .then(rows => { if (!ignore) setFailures(rows) })
+    unless501(api.cohorts.failures(selectedCohort, selectedProcess, {
+      ...wfFilter, limit: FAILURES_PAGE_SIZE, offset: failuresPage * FAILURES_PAGE_SIZE,
+    }))
+      .then(r => { if (!ignore) setFailures(r) })
       .catch(console.error)
       .finally(() => { if (!ignore) setLoadingFailures(false) })
     return () => { ignore = true }
-  }, [selectedCohort, selectedProcess, workflowKey, tick])
+  }, [selectedCohort, selectedProcess, workflowKey, failuresPage, tick])
+
+  const selectProcess = (process: string) => {
+    if (process === selectedProcess) return
+    setSelectedProcess(process)
+    setFailures(null)
+    setFailuresPage(0)
+  }
 
   const totalFailedAcrossProcesses = summary?.failure_by_process.reduce((s, r) => s + r.failed_count, 0) ?? 0
   const counts = summary?.job_status_counts
@@ -460,7 +481,7 @@ export default function CohortsPage({ pollInterval = 30_000 }: { pollInterval?: 
                       failedCount={p.failed_count}
                       sampleCount={p.sample_count}
                       total={Math.max(totalFailedAcrossProcesses, 1)}
-                      onClick={() => setSelectedProcess(p.process)}
+                      onClick={() => selectProcess(p.process)}
                       selected={selectedProcess === p.process}
                     />
                   ))}
@@ -473,14 +494,19 @@ export default function CohortsPage({ pollInterval = 30_000 }: { pollInterval?: 
                 <h3 style={{ fontSize: 12, fontWeight: 700, color: T.text }}>
                   {selectedProcess ? `Failed tasks · ${selectedProcess}` : 'Click a process to inspect failures'}
                 </h3>
-                {selectedProcess && failures !== NOT_AVAILABLE && (
-                  <div style={{ fontSize: 11, color: T.muted }}>{failures.length} task{failures.length !== 1 ? 's' : ''}</div>
+                {selectedProcess && failures && failures !== NOT_AVAILABLE && (
+                  <div style={{ fontSize: 11, color: T.muted }}>{taskCount(failures)}</div>
                 )}
               </div>
               {selectedProcess ? (
                 failures === NOT_AVAILABLE
                   ? <NotAvailable what="Failed tasks" />
-                  : <FailuresTable rows={failures} loading={loadingFailures} />
+                  : <>
+                      <FailuresTable rows={failures?.rows ?? []} loading={loadingFailures} />
+                      {failures?.total !== undefined && (
+                        <Pager page={failuresPage} pageSize={FAILURES_PAGE_SIZE} total={failures.total} onPage={setFailuresPage} />
+                      )}
+                    </>
               ) : (
                 <div style={{ fontSize: 12, color: T.muted, padding: 14 }}>
                   Select a process on the left to see the failed task occurrences for this cohort.
