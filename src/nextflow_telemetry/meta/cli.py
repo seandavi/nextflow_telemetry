@@ -6,7 +6,8 @@ Backend and credentials as for nf-etl (cdsci-lake ``CU_OPENALEX_*`` settings,
 docs/etl-runbook.md).
 
   nf-meta load olm ZIP_URL_OR_PATH [--doi DOI] [--pin]   one Olm data package release
-  nf-meta load cmd [REF] [--pin]                         cMD curation at a commit (default master)
+  nf-meta load cmd [REF] [--pin]                         cMD curation at a commit (default master);
+                                                         prints included/unsupported/skipped studies
   nf-meta load zoe [--version V]                         ZOE open metadata from catalog snapshots;
                                                          records (first time: pins) the release
   nf-meta load xref                                      rebuild sample_xref (v2 + pinned sources)
