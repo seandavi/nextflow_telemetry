@@ -465,11 +465,12 @@ api.get("/cohorts/:id/failures", describeRoute({ summary: "Failed tasks for a (c
       workflowVersion: strParam(q, "workflow_version"),
       allWorkflows: boolParam(q.all_workflows),
       limit: intParam(q, "limit", 200, 1, 1000),
+      offset: intParam(q, "offset", 0, 0),
     }),
     async (m, opts) => {
       const id = c.req.param("id");
-      const rows = await m.cohortFailures(id, opts);
-      return rows ? { collection_id: id, process: opts.process, rows } : c.json({ detail: `Cohort '${id}' not found.` }, 404);
+      const page = await m.cohortFailures(id, opts);
+      return page ? { collection_id: id, process: opts.process, ...page } : c.json({ detail: `Cohort '${id}' not found.` }, 404);
     },
   ),
 );
