@@ -350,7 +350,13 @@ The daemon's SLURM template invokes `python -m nf_client.run_wrapper` rather tha
 pre_nextflow with queue wait, periodic heartbeats, wrapper_exited with exit code and
 `.nextflow.log` upload), all best-effort and incapable of failing the run. This makes
 crashes visible end-to-end — including pre-Nextflow failures (module load, container
-pull) that the weblog stream can't see.
+pull) that the weblog stream can't see. If Nextflow finishes its work but hangs at
+shutdown on a stalled weblog POST (#350), the wrapper replays the run's `MARK_COMPLETE`
+events and kills it after 10 idle minutes (`--hang-timeout-seconds`, 0 disables). It takes
+a JVM thread dump first, which lands in the job output, and acts only if Nextflow is
+waiting on the weblog; this needs Linux, a `nextflow` that runs the JVM itself and a log
+file that didn't exist before the run (Nextflow normally rotates an old one). The run then closes as `failed` with
+exit code 137 or 143, while its completed jobs stay completed.
 
 For full Alpine / Anvil SLURM deployment details see
 [docs/hpc-deployment.md](docs/hpc-deployment.md).

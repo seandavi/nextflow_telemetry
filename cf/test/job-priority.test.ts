@@ -125,12 +125,14 @@ describe("POST /admin/job-priority", () => {
     expect(await res.json()).toEqual({ detail: "Collection 'NOPE' not found" });
     res = await setPriority({ collection_id: "PZ", priority: 1, workflow_pk: 999999 });
     expect(res.status).toBe(404);
+    expect(await res.json()).toEqual({ detail: "Collection 'PZ' or workflow 999999 not found" });
 
     for (const bad of [
       { priority: 1 },
       { collection_id: "PZ", priority: "high" },
       { collection_id: "PZ", priority: 1.5 },
       { collection_id: "PZ", priority: true },
+      { collection_id: "PZ", priority: 1, workflow_pk: 2147483648 },
     ]) {
       res = await setPriority(bad);
       expect(res.status, JSON.stringify(bad)).toBe(422);

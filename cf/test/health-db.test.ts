@@ -5,6 +5,7 @@
 import { createExecutionContext, env, SELF, waitOnExecutionContext } from "cloudflare:test";
 import { describe, expect, it } from "vitest";
 import worker from "../src/index";
+import { sql } from "./support";
 
 describe("health/db", () => {
   for (const path of ["/api/health/db", "/health/db"]) {
@@ -23,6 +24,17 @@ describe("health/db", () => {
       expect(await res.json()).toEqual({ database: "error" });
     });
   }
+
+  it("answers 503 when alembic_version is empty (after a downgrade to base)", async () => {
+    const [{ version_num }] = await sql(`delete from alembic_version returning version_num`);
+    try {
+      const res = await SELF.fetch("https://x/api/health/db");
+      expect(res.status).toBe(503);
+      expect(await res.json()).toEqual({ database: "error" });
+    } finally {
+      await sql(`insert into alembic_version (version_num) values ($1)`, [version_num]);
+    }
+  });
 
   it("/api/health is unchanged", async () => {
     const res = await SELF.fetch("https://x/api/health");

@@ -500,7 +500,8 @@ The 200 path is proven in the rollout against staging, not in CI.
       exactly the 15 tables of the data model. `uv run alembic upgrade head` (default
       section) still produces the `pg_main` schema, unchanged.
 - [ ] The kept tables match the `pg_main` chain's definitions, except for the two `runs`
-      payload columns and the dropped FK (`test_kept_tables_match_pg_main_chain`).
+      payload columns, the dropped FK and the `_fkey`/`_fkey1` suffix on auto-named FKs
+      (`test_kept_tables_match_pg_main_chain`).
 - [ ] `task_events` has the primary key `(run_name, task_id, event)`, `ck_task_events_event`,
       `ix_task_events_process_utc_time`, an lz4 `raw` column and `toast_tuple_target=256`.
       A duplicate insert with `ON CONFLICT DO NOTHING` leaves one row.

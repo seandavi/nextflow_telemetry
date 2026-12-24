@@ -168,7 +168,7 @@ worker-db:
 	until docker exec nf-worker-pg pg_isready -U postgres -h 127.0.0.1 >/dev/null 2>&1; do sleep 1; done
 	for db in nf_telemetry nf_cf_test; do \
 	  docker exec nf-worker-pg createdb -U postgres $db && \
-	  SQLALCHEMY_URI=postgresql://postgres:postgres@127.0.0.1:55433/$db uv run alembic -n planetscale upgrade head; \
+	  SQLALCHEMY_URI=postgresql://postgres:postgres@127.0.0.1:55433/$db uv run alembic -n planetscale upgrade head || exit 1; \
 	done
 
 # Local v2 for the contract suite (#372): miniflare, no Cloudflare credentials,

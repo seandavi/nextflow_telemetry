@@ -32,6 +32,8 @@ from typing import TextIO
 
 import httpx
 
+from . import shutdown_watchdog
+
 
 _HEARTBEAT_SECONDS_DEFAULT = 60
 _LOG_UPLOAD_TIMEOUT = 60
@@ -165,9 +167,12 @@ class _CaptureBuffer:
                 evicted = self._chunks.popleft()
                 self._chars -= len(evicted)
 
-    def encoded(self) -> bytes:
+    def text(self) -> str:
         with self._lock:
-            return "".join(self._chunks).encode("utf-8", errors="replace")
+            return "".join(self._chunks)
+
+    def encoded(self) -> bytes:
+        return self.text().encode("utf-8", errors="replace")
 
     def is_empty(self) -> bool:
         with self._lock:
@@ -315,6 +320,15 @@ def main(argv: list[str] | None = None) -> int:
         help="Path to .nextflow.log to upload on exit (default: cwd/.nextflow.log).",
     )
     parser.add_argument(
+        "--hang-timeout-seconds", type=float,
+        default=shutdown_watchdog.HANG_TIMEOUT_SECONDS_DEFAULT,
+        help=(
+            "Kill a nextflow that finished its work but hangs on its weblog queue, once "
+            "its log has been idle this long (default "
+            f"{shutdown_watchdog.HANG_TIMEOUT_SECONDS_DEFAULT}). 0 disables."
+        ),
+    )
+    parser.add_argument(
         "nextflow_cmd", nargs="+",
         help="The nextflow command to run, e.g. `nextflow run repo -revision X ...`. "
              "Use `--` before the command if any of its args start with `-`.",
@@ -385,6 +399,7 @@ def main(argv: list[str] | None = None) -> int:
         # thread can stream to both the buffer AND the operator's stdout
         # in real time.
         start_ts = time.time()
+        previous_log = shutdown_watchdog.log_id(args.nextflow_log)
         try:
             proc = subprocess.Popen(
                 args.nextflow_cmd,
@@ -439,14 +454,23 @@ def main(argv: list[str] | None = None) -> int:
         prev_term = signal.signal(signal.SIGTERM, _forward_signal)
         prev_int = signal.signal(signal.SIGINT, _forward_signal)
 
-        # 4. wait for nextflow to finish (any exit code is fine).
+        # 4. wait for nextflow to finish (any exit code is fine), or end it
+        # when it is hung at shutdown (#350).
         # subprocess.wait() returns a negative number when the child is
         # killed by a signal (-SIGTERM == -15). Returning that from main()
         # would propagate as Python's `sys.exit(-15)` → 241 (256+(-15)),
         # which is meaningless to operators. Normalize using POSIX shell
         # convention: signal-killed → 128 + signum.
         try:
-            raw_exit = proc.wait()
+            raw_exit = shutdown_watchdog.wait(
+                proc,
+                nextflow_cmd=args.nextflow_cmd,
+                log_path=args.nextflow_log,
+                previous_log=previous_log,
+                run_name=args.run_name,
+                hang_timeout=args.hang_timeout_seconds,
+                output=capture.text,
+            )
             exit_code = (128 - raw_exit) if raw_exit < 0 else raw_exit
         finally:
             # Restore signal handlers so main() leaves no global side-effects.

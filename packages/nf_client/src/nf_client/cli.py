@@ -851,6 +851,7 @@ def run_wrapper_cmd(
     telemetry_url: str = typer.Option(..., "--telemetry-url", help="Telemetry API base URL (same as ClientConfig.event_url)."),
     heartbeat_seconds: float | None = typer.Option(None, "--heartbeat-seconds", help="Heartbeat interval in seconds; 0 disables. Omit for the default."),
     nextflow_log: Path | None = typer.Option(None, "--nextflow-log", help="Path to .nextflow.log to upload on exit (default: cwd/.nextflow.log)."),
+    hang_timeout_seconds: float | None = typer.Option(None, "--hang-timeout-seconds", help="Kill a nextflow hung on its weblog queue at shutdown once its log has been idle this long; 0 disables. Omit for the default."),
 ) -> None:
     """Thin front-end that delegates to run_wrapper.main, so the exec / signal-
     forwarding / stream-capture machinery lives in exactly one place."""
@@ -861,6 +862,8 @@ def run_wrapper_cmd(
         argv += ["--heartbeat-seconds", str(heartbeat_seconds)]
     if nextflow_log is not None:
         argv += ["--nextflow-log", str(nextflow_log)]
+    if hang_timeout_seconds is not None:
+        argv += ["--hang-timeout-seconds", str(hang_timeout_seconds)]
     # Everything after the typer options (the nextflow command) lands in
     # ctx.args. Re-insert `--` so argparse treats single-dash nextflow flags
     # (-revision, -name, -profile, ...) as the positional command, not options.
