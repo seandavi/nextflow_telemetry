@@ -135,17 +135,21 @@ def prose(manifests: Sequence[dict], vers: dict[str, Counter], dbs: dict[str, st
     return [p for p in (f"{head} {qc_steps}".strip() + tail, profiling) if p]
 
 
-# Olm's Microbiome Repo, the source of a deliverable's olm_* columns (CC-BY-4.0).
-OLM_CITATION = ("Microbiome Repo, release R2026.25 (data package 1.20.0), OlmLab, 2026-10-12, "
-                "CC-BY-4.0")
+def olm_citation(src: dict) -> str:
+    """Olm's Microbiome Repo, the source of a deliverable's ``olm_*`` columns, cited from
+    the ``source_releases`` row the values were read from."""
+    doi = f", doi:{src['doi']}" if src["doi"] else ""
+    return (f"Microbiome Repo, release {src['release']} (data package {src['package_version']}), "
+            f"OlmLab{doi}, {src['license']}")
 
 
-def citations(vers: dict[str, Counter], olm: bool = False) -> list[tuple[str, str]]:
+def citations(vers: dict[str, Counter], olm: dict | None = None) -> list[tuple[str, str]]:
     """(name, citation) for the tools in the manifests, curatedMetagenomicData first
-    (then Olm's Microbiome Repo when ``olm``: the deliverable has ``olm_*`` columns)."""
+    (then Olm's Microbiome Repo, when the deliverable has ``olm_*`` columns: ``olm`` is
+    their ``source_releases`` row)."""
     out = {"curatedMetagenomicData": publish.CITATION["cmgd"]}
     if olm:
-        out["Microbiome Repo (`olm_*` sample metadata)"] = OLM_CITATION
+        out["Microbiome Repo (`olm_*` sample metadata)"] = olm_citation(olm)
     for k, cites in CITATIONS.items():
         if k == "pipeline" or k in vers:
             for name, text in cites:
@@ -163,7 +167,8 @@ def md_table(header: Sequence[str], rows: Iterable[Sequence]) -> str:
 def render(name: str, today: date, expires: date, reg: Registration, cov: list[dict],
            n_samples: int, paragraphs: Sequence[str], vers: dict[str, Counter],
            containers: Sequence[Sequence[str]], dbs: dict[str, str],
-           files: Sequence[tuple[str, str]], caveats: Sequence[str], olm: bool = False) -> str:
+           files: Sequence[tuple[str, str]], caveats: Sequence[str],
+           olm: dict | None = None) -> str:
     quote = "\n>\n".join("> " + p for p in paragraphs)
     return f"""# Methods: curatedMetagenomicData deliverable {name} ({today})
 

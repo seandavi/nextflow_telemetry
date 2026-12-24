@@ -200,9 +200,15 @@ never deletes anything in the bucket.
 `nf-etl deliver` builds a scoped, expiring hand-off for a requester: one
 registration, some collections, completed samples only. It is **not a release**
 (no DOI, may be deleted; the README states an expiry 90 days out). It reads the
-v2 jobs API and `cmgd-raw`, plus cMD curated metadata from `lake.cmgd_meta` when
-the lake is reachable (otherwise `samples.tsv.gz` has no metadata and it warns), and
-never touches the lake's result tables, releases or `index.json`.
+v2 jobs API and `cmgd-raw`, plus sample metadata from `lake.cmgd_meta` when the lake is
+reachable (otherwise `samples.tsv.gz` has no metadata and it warns), and never touches
+the lake's result tables, releases or `index.json`.
+
+The metadata is the pinned release of each source, read at one lake snapshot: cMD's
+curation and, for samples cMD hasn't curated, Olm's Microbiome Repo (`olm_*` columns;
+`--no-olm` leaves them out). The README names the releases and snapshot read, and the
+Olm data package's URL and sha256. To deliver newer Olm values, load and pin that
+release (`nf-meta load olm ... --pin`, below).
 
 ```sh
 export CU_OPENALEX_LAKE_BACKEND=postgres
@@ -240,4 +246,5 @@ uv run nf-meta views                     # seeds + views; views are DDL, so this
 
 Reloading a release is a no-op: the ops run reports `idempotent`. The first
 release of a source is pinned. A later release is loaded alongside it and
-stays unpinned unless you pass `--pin`.
+stays unpinned unless you pass `--pin`. An Olm release already loaded from one zip
+is refused from a different one, before anything is written.

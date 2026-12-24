@@ -147,7 +147,9 @@ def _row_sql(row: dict) -> str:
 def load_olm(con: duckdb.DuckDBPyConnection, src: str, *, doi: str | None = None,
              pin: bool = False) -> dict[str, int]:
     """Load one Olm data package (zip URL or path). Every loaded file is checked
-    against the package's own VERSION.json (sha256 and row count) before any write."""
+    against the package's own VERSION.json (sha256 and row count) before any write.
+    A recorded release only reloads from the zip it was recorded with: its rows are
+    read by release id, so another zip's would be attributed to the recorded one."""
     with tempfile.TemporaryDirectory() as tmp:
         tmpd = Path(tmp)
         zpath = _fetch(src, tmpd)
@@ -159,6 +161,11 @@ def load_olm(con: duckdb.DuckDBPyConnection, src: str, *, doi: str | None = None
         release, pkg = version["release_id"], version["package_version"]
         if not (_SAFE.match(release) and _SAFE.match(pkg)):
             raise ValueError(f"unexpected release id {release!r} / package version {pkg!r}")
+        recorded = con.execute(f"SELECT sha256 FROM {S}.source_releases "
+                               "WHERE source = 'olm' AND release = ?", [release]).fetchone()
+        if recorded and recorded[0] != zsha:
+            raise ValueError(f"olm {release} is already loaded from a zip with sha256 {recorded[0]}, "
+                             f"not {zsha}; nothing written")
         for name in OLM_TABLES:
             want = version["tables"][name]
             got = _sha256(tmpd / name)
@@ -169,6 +176,8 @@ def load_olm(con: duckdb.DuckDBPyConnection, src: str, *, doi: str | None = None
                 raise ValueError(f"{name}: {n} rows != VERSION.json {want['rows']}")
 
         counts: dict[str, int] = {}
+        # Prune: a failed load of another zip may have left rows under this unrecorded release.
+        mine = f"release = {_q(release)}"
         for name, (table, key) in OLM_TABLES.items():
             path = _q(str(tmpd / name))
             cols = [c[0] for c in con.execute(f"DESCRIBE SELECT * FROM read_parquet({path})").fetchall()]
@@ -177,13 +186,14 @@ def load_olm(con: duckdb.DuckDBPyConnection, src: str, *, doi: str | None = None
             sql = (f"SELECT 'olm' AS source, {_q(release)} AS release, {_q(pkg)} AS package_version, "
                    f"*{exclude} FROM read_parquet({path})")
             with ops.run(con, source="cmgd_meta_olm", target=f"{S}.{table}", version=release) as r:
-                r.rows = counts[table] = upsert(con, f"{S}.{table}", sql, ["release", *key])
+                r.rows = counts[table] = upsert(con, f"{S}.{table}", sql, ["release", *key],
+                                                prune=mine)
     _check_determinations_join(con, release)
     # The long form is a table, not a view: planners choke on joins through the unnest.
-    sql = f"SELECT * FROM ({olm_unpivot_sql(olm_value_fields(con))}) WHERE release = {_q(release)}"
+    sql = f"SELECT * FROM ({olm_unpivot_sql(olm_value_fields(con))}) WHERE {mine}"
     with ops.run(con, source="cmgd_meta_olm", target=f"{S}.olm_sample_values", version=release) as r:
         r.rows = counts["olm_sample_values"] = upsert(con, f"{S}.olm_sample_values", sql,
-                                                      ["release", "sample", "source_field"])
+                                                      ["release", "sample", "source_field"], prune=mine)
     url = src if src.startswith("http") else f"file:{Path(src).name}"
     _record_release(con, "olm", release, package_version=pkg, doi=doi, license="CC-BY-4.0",
                     url=url, sha256=zsha, pin=pin)
