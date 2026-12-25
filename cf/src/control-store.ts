@@ -1388,13 +1388,14 @@ export class ControlStore {
   async daemonHeartbeat(req: Row): Promise<Row> {
     const row = (await this.first(
       `insert into daemons (agent_id, hostname, workflow_id, profile, nf_client_version, config_yaml, mode,
-                            batch_size, max_concurrent_runs, active_runs, status, last_seen_at, started_at)
-       values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, now(), now())
+                            batch_size, max_concurrent_runs, active_runs, status, blocked_reason, last_seen_at, started_at)
+       values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, now(), now())
        on conflict (agent_id) do update set
          hostname = excluded.hostname, workflow_id = excluded.workflow_id, profile = excluded.profile,
          nf_client_version = excluded.nf_client_version, config_yaml = excluded.config_yaml, mode = excluded.mode,
          batch_size = excluded.batch_size, max_concurrent_runs = excluded.max_concurrent_runs,
-         active_runs = excluded.active_runs, status = excluded.status, last_seen_at = excluded.last_seen_at,
+         active_runs = excluded.active_runs, status = excluded.status, blocked_reason = excluded.blocked_reason,
+         last_seen_at = excluded.last_seen_at,
          started_at = case when daemons.status = 'stopped' or daemons.last_seen_at < now() - interval '2 minutes'
                            then excluded.started_at else daemons.started_at end
        returning *`,
@@ -1410,6 +1411,7 @@ export class ControlStore {
         req.max_concurrent_runs ?? null,
         req.active_runs ?? 0,
         req.status ?? "idle",
+        req.blocked_reason ?? null,
       ],
     ))!;
     return withActivity(row);

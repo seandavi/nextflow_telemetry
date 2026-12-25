@@ -37,6 +37,7 @@ async def heartbeat(conn: AsyncConnection, req: DaemonHeartbeatRequest, *, now: 
         max_concurrent_runs=req.max_concurrent_runs,
         active_runs=req.active_runs or 0,
         status=req.status,
+        blocked_reason=req.blocked_reason,
         last_seen_at=now,
         started_at=now,
     )
@@ -45,7 +46,7 @@ async def heartbeat(conn: AsyncConnection, req: DaemonHeartbeatRequest, *, now: 
         c: stmt.excluded[c]
         for c in (
             "hostname", "workflow_id", "profile", "nf_client_version", "config_yaml", "mode",
-            "batch_size", "max_concurrent_runs", "active_runs", "status", "last_seen_at",
+            "batch_size", "max_concurrent_runs", "active_runs", "status", "blocked_reason", "last_seen_at",
         )
     }
     updated["started_at"] = case((restarted, stmt.excluded.started_at), else_=daemons_tbl.c.started_at)

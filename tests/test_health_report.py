@@ -85,3 +85,14 @@ def test_metaphlan_task_with_no_exit_code_is_an_abort_not_oom(monkeypatch):
     r = assess(monkeypatch, [("2147483647", None, 2)])
     assert r.verdict() == "GREEN"
     assert "killed/aborted" in r.notes[0]
+
+
+def test_blocked_daemon_is_flagged(monkeypatch):
+    now = mod.datetime.now(mod.timezone.utc).isoformat()
+    daemons = [{"agent_id": a, "is_active": True, "last_seen_at": now, "blocked_reason": reason}
+               for a, reason in (("ok", None), ("bad", "GITHUB_TOKEN is missing"))]
+    monkeypatch.setattr(mod, "get", lambda *a, **k: daemons)
+    monkeypatch.setattr(mod, "check_client_drift", lambda r, d: None)
+    r = mod.Report()
+    mod.daemons_section(r, argparse.Namespace(api="x", daemon_stale_min=15))
+    assert r.attention == ["daemon bad is claiming nothing: GITHUB_TOKEN is missing"]

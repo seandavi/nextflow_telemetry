@@ -99,6 +99,12 @@ describe("daemon heartbeats", () => {
     expect(await sql(`select 1 from daemons`)).toEqual([]);
   });
 
+  it("stores why a daemon is blocked, and clears it on the next clean heartbeat", async () => {
+    expect(await (await beat({ blocked_reason: "no token" })).json()).toMatchObject({ blocked_reason: "no token" });
+    expect(await (await get("/api/daemons")).json()).toMatchObject([{ blocked_reason: "no token" }]);
+    expect(await (await beat()).json()).toMatchObject({ blocked_reason: null });
+  });
+
   it("resets started_at after a stop or a 2-minute gap, and only then", async () => {
     await beat();
     await age("1 minute");

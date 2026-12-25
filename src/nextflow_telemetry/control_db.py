@@ -233,6 +233,8 @@ daemons_tbl = Table(
     Column("status", String, nullable=False, server_default="idle"),
     Column("last_seen_at", DateTime(timezone=True), nullable=False),
     Column("started_at", DateTime(timezone=True), nullable=False),
+    # Why the daemon is claiming nothing (#556); null when it isn't blocked.
+    Column("blocked_reason", Text, nullable=True),
     # "stale" is computed when read and never stored.
     CheckConstraint("status in ('idle','running','stopped')", name="ck_daemons_status"),
     Index("ix_daemons_last_seen_at", "last_seen_at"),

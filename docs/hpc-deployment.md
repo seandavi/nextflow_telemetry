@@ -51,6 +51,10 @@ uv tool install --python 3.13 "nf-client @ git+file://$NF_TEL_REPO@$(git -C $NF_
 curl -fsSL https://get.nextflow.io -o $NF_TEL_DAEMON/nextflow && chmod +x $NF_TEL_DAEMON/nextflow   # pinned by NXF_VER
 ```
 
+The daemon checks these files before each claim. If a key is missing or GitHub rejects the
+token, it claims nothing and sends the reason in its heartbeat, which the health report and
+the Infra page show. A fixed file takes effect within about a minute, without a restart.
+
 Before the first start, render the template and let SLURM validate it without
 claiming work:
 

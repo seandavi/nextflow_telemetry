@@ -82,6 +82,10 @@ function AgentCard({ agent }: { agent: DaemonAgentResponse }) {
         ))}
       </div>
 
+      {agent.is_active && agent.blocked_reason && (
+        <div role="status" style={{ fontSize: 12, color: T.red }}>Claiming nothing: {agent.blocked_reason}</div>
+      )}
+
       {agent.config_yaml && (
         <div>
           <div style={{ fontSize: 10, color: T.muted, textTransform: 'uppercase', letterSpacing: '0.07em', marginBottom: 6 }}>

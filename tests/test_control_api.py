@@ -284,6 +284,9 @@ def test_heartbeat_restart_resets_started_at_and_prunes(control_client: TestClie
     restarted = beat("d1")
     assert restarted["started_at"] > stale["started_at"] and restarted["is_active"]
 
+    assert beat("d1", blocked_reason="no token")["blocked_reason"] == "no token"
+    assert beat("d1")["blocked_reason"] is None  # cleared by the next clean heartbeat
+
     stopped = beat("d1", status="stopped")
     assert (stopped["status"], stopped["is_active"]) == ("stopped", False)
     assert control_client.get("/api/daemons", params={"active_only": "true"}).json() == []

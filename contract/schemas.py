@@ -245,6 +245,7 @@ class Daemon(Loose):
     workflow_id: str | None
     last_seen_at: Iso | None
     is_active: bool
+    blocked_reason: str | None
 
 
 class Stats(Loose):

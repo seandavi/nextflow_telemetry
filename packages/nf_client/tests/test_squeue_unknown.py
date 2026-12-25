@@ -33,9 +33,10 @@ def test_count(monkeypatch, outcome, expected):
     assert cli._count_active_slurm_jobs() == expected
 
 
-def test_daemon_claims_nothing_while_unknown(monkeypatch, tmp_path):
-    """Full (2 of 2), then unknown, then room: only the last cycle claims."""
-    counts = iter([2, None, 1])
+def test_daemon_claims_nothing_while_blocked(monkeypatch, tmp_path):
+    """Full (2 of 2), squeue down, no credentials, then room: only the last cycle claims."""
+    counts = iter([2, None, 1, 1])
+    problems = iter(["GITHUB_TOKEN is missing", None])
     calls: list[object] = []
 
     class Client:
@@ -49,7 +50,7 @@ def test_daemon_claims_nothing_while_unknown(monkeypatch, tmp_path):
             pass
 
         async def post_heartbeat(self, payload):
-            calls.append((payload["active_runs"], payload["status"]))
+            calls.append((payload["active_runs"], payload["status"], (payload["blocked_reason"] or "")[:6]))
 
         async def fetch_next_batch(self, limit):
             calls.append("claim")
@@ -57,6 +58,7 @@ def test_daemon_claims_nothing_while_unknown(monkeypatch, tmp_path):
 
     monkeypatch.setattr(cli, "JobClient", Client)
     monkeypatch.setattr(cli, "_count_active_slurm_jobs", lambda: next(counts))
+    monkeypatch.setattr(cli.CredentialCheck, "problem", lambda self, profile: next(problems))
     monkeypatch.setattr(cli.time, "sleep", lambda s: None)
     monkeypatch.setattr(cli.signal, "signal", lambda *a: None)
     config = tmp_path / "client.yaml"
@@ -65,4 +67,6 @@ def test_daemon_claims_nothing_while_unknown(monkeypatch, tmp_path):
     result = CliRunner().invoke(cli.app, ["daemon", "--config", str(config)])
 
     assert result.exit_code == 0, result.output
-    assert calls == [(2, "running"), (2, "running"), (1, "running"), "claim"]
+    assert calls == [
+        (2, "running", ""), (2, "running", "squeue"), (1, "running", "GITHUB"), (1, "running", ""), "claim",
+    ]
