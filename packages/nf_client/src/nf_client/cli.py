@@ -45,6 +45,9 @@ _NF_CLIENT_VERSION = _client_version()
 # the new daemon 3 s after killing the old one, so don't outlive that.
 _STOP_SECONDS = 3
 
+# A hung squeue must not block the daemon (#557).
+_SQUEUE_TIMEOUT_SECONDS = 30
+
 from .client import JobClient
 from .config import ClientConfig
 from .srr import derive_sample_id
@@ -63,18 +66,26 @@ app = typer.Typer(help="nf-client: claim and submit Nextflow telemetry jobs")
 _RUN_NAME_RE = re.compile(r'^r[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$', re.I)
 
 
-def _count_active_slurm_jobs() -> int:
-    """Count running/pending nf-client wrapper jobs.
+def _count_active_slurm_jobs() -> int | None:
+    """Count running/pending nf-client wrapper jobs; None when squeue can't say (#557).
 
     Wrapper jobs are named with the UUID run_name assigned by the server.
     Child task jobs spawned by Nextflow use a different format (e.g. 'nf-<process>'),
     so UUID matching reliably isolates only the master wrapper jobs.
     """
-    result = subprocess.run(
-        ["squeue", "--me", "--noheader", "--format=%j"],
-        capture_output=True,
-        text=True,
-    )
+    try:
+        result = subprocess.run(
+            ["squeue", "--me", "--noheader", "--format=%j"],
+            capture_output=True,
+            text=True,
+            timeout=_SQUEUE_TIMEOUT_SECONDS,
+        )
+    except (OSError, subprocess.TimeoutExpired) as e:
+        typer.echo(f"  WARN: squeue failed: {e}", err=True)
+        return None
+    if result.returncode != 0:
+        typer.echo(f"  WARN: squeue exited {result.returncode}: {result.stderr.strip()}", err=True)
+        return None
     return len([l for l in result.stdout.splitlines() if _RUN_NAME_RE.match(l.strip())])
 
 config_option = typer.Option(..., "--config", "-c", help="Path to client YAML config")
@@ -330,7 +341,15 @@ def daemon(
         # For SLURM mode, check concurrency before fetching so we don't grab
         # jobs and then stall while holding a claim.
         if mode == "slurm" and max_concurrent is not None:
-            active = _count_active_slurm_jobs()
+            counted = _count_active_slurm_jobs()
+            if counted is None:
+                typer.echo(f"  Active SLURM jobs unknown — claiming nothing, retrying in {poll_interval}s", err=True)
+                # Repeat the last known count: the server stores a missing one as 0,
+                # which deploy_clients.sh reads as safe to restart.
+                _safe_heartbeat(cfg, active, "running")
+                time.sleep(poll_interval)
+                continue
+            active = counted
             if active >= max_concurrent:
                 typer.echo(f"  {active} SLURM jobs active (limit {max_concurrent}) — waiting {poll_interval}s")
                 _safe_heartbeat(cfg, active, "running")
