@@ -8,7 +8,8 @@ one attributed snapshot (monode DUCKLAKE.md).
 
   load_olm(con, zip)    Olm data package -> olm_* tables (sha256-verified, no evidence quotes),
                         plus olm_sample_values, the wide table's long form
-  load_cmd(con, ref)    curatedMetagenomicDataCuration inst/curated/*/*_sample.tsv -> cmd_sample_values
+  load_cmd(con, ref)    curatedMetagenomicDataCuration inst/curated/<study>/ sample tables (layouts:
+                        cmd_inventory) -> cmd_sample_values; returns a per-study receipt
   load_xref(con)        v2 samples + pinned olm/cmd run groupings -> sample_xref (readset_id <-> runs)
   create_views(con)     field_map + country_iso2 seeds; views sample_values (cmd, olm, zoe),
                         sample_harmonized (cmd > zoe > olm), compare_cmd_olm
@@ -274,6 +275,75 @@ def unpivot_cmd(rows: Iterable[dict[str, str]], columns: list[str], study: str) 
                    "value_unit": (r.get(f"{f}_unit") or "").strip() or None}
 
 
+def cmd_inventory(members: Iterable[tarfile.TarInfo]) -> dict[str, dict]:
+    """The one policy for finding cMD sample tables: every ``inst/curated/<study>/`` of a
+    repository archive -> ``{layout, table, files}``.
+
+    Layouts, in order: ``sample`` (``<study>_sample.tsv``), ``legacy`` (``<study>.tsv``).
+    A study with neither has ``layout`` and ``table`` None: any other file is never
+    guessed to be a sample table. ``files`` are the study's files that are neither the
+    chosen table nor its known companions (``_study.tsv``, ``_sra_meta.tsv``)."""
+    found: dict[str, dict[str, tarfile.TarInfo]] = {}
+    for m in members:
+        parts = m.name.split("/", 4)  # <root>/inst/curated/<study>/<file>
+        if parts[1:3] != ["inst", "curated"] or len(parts) < 4:
+            continue
+        if len(parts) == 5 and not m.isdir():
+            found.setdefault(parts[3], {})[parts[4]] = m
+        elif len(parts) == 4 and m.isdir():
+            found.setdefault(parts[3], {})
+    out: dict[str, dict] = {}
+    for study, files in sorted(found.items()):
+        layout, table = None, None
+        for name, fname in (("sample", f"{study}_sample.tsv"), ("legacy", f"{study}.tsv")):
+            if fname in files and files[fname].isfile():
+                layout, table = name, files.pop(fname)
+                break
+        out[study] = {"layout": layout, "table": table, "files": sorted(
+            f for f in files if f not in (f"{study}_study.tsv", f"{study}_sra_meta.tsv"))}
+    return out
+
+
+def _extract_cmd(tgz: Path, out: Path) -> dict:
+    """Unpivot every study of the archive into NDJSON at ``out``; return its coverage.
+
+    ``included``: loaded, with layout, table rows and distinct samples that have values.
+    ``unsupported``: no sample table in a known layout, or one without ``sample_id``.
+    ``skipped``: a known layout whose table yields no sample values."""
+    included: dict[str, dict] = {}
+    unsupported: dict[str, dict] = {}
+    skipped: dict[str, dict] = {}
+    values = 0
+    with tarfile.open(tgz, "r:gz") as tar, out.open("w") as f:
+        for study, s in cmd_inventory(tar.getmembers()).items():
+            extra = {"other_files": s["files"]} if s["files"] else {}
+            if s["table"] is None:
+                unsupported[study] = {"reason": "no sample table in a supported layout", **extra}
+                continue
+            fh = tar.extractfile(s["table"])
+            assert fh is not None
+            reader = csv.DictReader(io.TextIOWrapper(fh, encoding="utf-8"), delimiter="\t")
+            rows, columns = list(reader), list(reader.fieldnames or [])
+            entry: dict = {"layout": s["layout"], "rows": len(rows)}
+            if columns and "sample_id" not in columns:
+                unsupported[study] = {**entry, "reason": "sample table has no sample_id column", **extra}
+                continue
+            samples = set()
+            for row in unpivot_cmd(rows, columns, study):
+                samples.add((row["study_name"], row["sample_id"]))
+                values += 1
+                f.write(json.dumps(row) + "\n")
+            if samples:
+                included[study] = {**entry, "samples": len(samples), **extra}
+            else:
+                skipped[study] = {**entry, "reason": "no sample values", **extra}
+    return {"studies": {"found": len(included) + len(unsupported) + len(skipped),
+                        "included": len(included), "unsupported": len(unsupported),
+                        "skipped": len(skipped)},
+            "samples": sum(s["samples"] for s in included.values()), "values": values,
+            "included": included, "unsupported": unsupported, "skipped": skipped}
+
+
 def _resolve_ref(ref: str) -> str:
     if re.fullmatch(r"[0-9a-f]{40}", ref):
         return ref
@@ -282,27 +352,20 @@ def _resolve_ref(ref: str) -> str:
     return r.json()["sha"]
 
 
-def load_cmd(con: duckdb.DuckDBPyConnection, ref: str = "master", *, pin: bool = False) -> int:
-    """Load every ``inst/curated/<study>/<study>_sample.tsv`` at one commit; release = the SHA."""
+def load_cmd(con: duckdb.DuckDBPyConnection, ref: str = "master", *, pin: bool = False) -> dict:
+    """Load every curated study's sample table (see ``cmd_inventory``) at one commit;
+    release = the SHA. Returns the receipt: per-study coverage, as in ``_extract_cmd``."""
     sha = _resolve_ref(ref)
     url = f"https://codeload.github.com/{CMD_REPO}/tar.gz/{sha}"
-    tsv = re.compile(r"^[^/]+/inst/curated/([^/]+)/\1_sample\.tsv$")
     with tempfile.TemporaryDirectory() as tmp:
         tmpd = Path(tmp)
         tgz = _fetch(url, tmpd)
         tsha = _sha256(tgz)
         out = tmpd / "cmd.ndjson"
-        with tarfile.open(tgz, "r:gz") as tar, out.open("w") as f:
-            for m in tar:
-                hit = tsv.match(m.name)
-                if not (hit and m.isfile()):
-                    continue
-                fh = tar.extractfile(m)
-                assert fh is not None
-                reader = csv.DictReader(io.TextIOWrapper(fh, encoding="utf-8"), delimiter="\t")
-                rows = list(reader)
-                for row in unpivot_cmd(rows, list(reader.fieldnames or []), hit.group(1)):
-                    f.write(json.dumps(row) + "\n")
+        receipt = _extract_cmd(tgz, out)
+        if not receipt["included"]:
+            raise ValueError(f"cmd {sha}: no curated study could be loaded "
+                             f"({receipt['studies']}); nothing written")
         cols = ["study_name", "sample_id", "ncbi_accession", "curator", "field", "value",
                 "value_ontology", "value_unit"]
         types = ", ".join(f"'{c}': 'VARCHAR'" for c in cols)
@@ -313,11 +376,11 @@ def load_cmd(con: duckdb.DuckDBPyConnection, ref: str = "master", *, pin: bool =
             raise ValueError(f"cmd {sha}: {dups} duplicated (study_name, sample_id, field) keys")
         sql = f"SELECT 'cmd' AS source, {_q(sha)} AS release, {', '.join(cols)} FROM {src}"
         with ops.run(con, source="cmgd_meta_cmd", target=f"{S}.cmd_sample_values", version=sha) as r:
-            r.rows = n = upsert(con, f"{S}.cmd_sample_values", sql,
-                                ["release", "study_name", "sample_id", "field"])
+            r.rows = upsert(con, f"{S}.cmd_sample_values", sql,
+                            ["release", "study_name", "sample_id", "field"])
     _record_release(con, "cmd", sha, package_version=None, doi=None, license="CC0-1.0",
                     url=url, sha256=tsha, pin=pin)
-    return n
+    return {"release": sha, **receipt}
 
 
 # --- readset xref --------------------------------------------------------

@@ -273,3 +273,11 @@ Reloading a release is a no-op: the ops run reports `idempotent`. The first
 release of a source is pinned. A later release is loaded alongside it and
 stays unpinned unless you pass `--pin`. An Olm release already loaded from one zip
 is refused from a different one, before anything is written.
+
+`load cmd` reads one sample table per `inst/curated/<study>/` directory:
+`<study>_sample.tsv`, or the legacy `<study>.tsv` when that is the only one. It prints a
+receipt with row and sample counts for each `included` study, and the reason for each
+`unsupported` one (no table in either layout, or no `sample_id` column; e.g. `OhJ_2016`)
+and `skipped` one (a table with no sample values). `other_files` lists files it did not
+read, such as a legacy table next to a `_sample.tsv`. Check `unsupported` before pinning.
+If nothing can be included, the load fails before writing.

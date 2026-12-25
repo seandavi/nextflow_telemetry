@@ -9,7 +9,8 @@
 Sample metadata now comes from two external sources:
 
 - **cMD curation**: `waldronlab/curatedMetagenomicDataCuration`,
-  `inst/curated/<study>/<study>_sample.tsv`. It is human-curated, keyed by
+  `inst/curated/<study>/<study>_sample.tsv` (or the legacy `<study>.tsv`, #329).
+  It is human-curated, keyed by
   study and sample, and joins to reads only through `ncbi_accession`. Its
   columns differ per study.
 - **Olm's Microbiome Repo**: GitHub-released data packages (R2026.25 is
