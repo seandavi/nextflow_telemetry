@@ -286,6 +286,31 @@ export const Stats = z.object({
   dead_letter_unresolved: z.number().int(),
 });
 
+export const CompletionTimeline = z.looseObject({
+  generated_at_utc: iso,
+  bucket: z.literal("day"),
+  window_days: z.number().int(),
+  total: z.number().int().describe("Jobs of the active workflow versions; every count here has that scope"),
+  completed: z.number().int(),
+  failed: z.number().int(),
+  pending: z.number().int(),
+  in_flight: z.number().int().describe("claimed, submitted or running"),
+  completed_last_24h: z.number().int().describe("Rolling 24 hours up to generated_at_utc"),
+  completed_prior_24h: z.number().int().describe("The 24 hours before those"),
+  completed_last_7d: z.number().int(),
+  oldest_pending_at: isoNull.describe("created_at of the oldest pending job"),
+  rows: z
+    .array(
+      z.looseObject({
+        bucket_start: iso,
+        completed: z.number().int().describe("Jobs completed that UTC day"),
+        cumulative_completed: z.number().int().describe("Jobs completed by the end of the day"),
+        remaining: z.number().int().describe("Jobs created but not completed or failed at the end of the day"),
+      }),
+    )
+    .describe("One row per UTC day, oldest first, days without completions included; the last row is today so far"),
+});
+
 export const RunningProcesses = z.looseObject({
   generated_at_utc: iso,
   active_nf_runs: z.number().int(),

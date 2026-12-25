@@ -9,6 +9,7 @@ import type {
   ProcessResourcesByAttemptResponse,
   ProcessFailureSignaturesResponse,
   ProcessTimelineResponse,
+  CompletionTimelineResponse,
   TasksResponse,
   TaskLogsResponse,
   RunningProcessesResponse,
@@ -138,6 +139,10 @@ export const api = {
       if (extra.offset != null) e['offset'] = extra.offset
       return get<TasksResponse>(`/metrics/processes/tasks${metricsParams(f, e)}`)
     },
+  },
+
+  jobs: {
+    completionTimeline: () => get<CompletionTimelineResponse>('/jobs/completion-timeline'),
   },
 
   dispatch: {

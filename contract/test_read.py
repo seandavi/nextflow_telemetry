@@ -87,6 +87,14 @@ def test_dispatchability(api: httpx.Client) -> None:
     validate(schemas.Dispatchability, api.get("admin/dispatchability"))
 
 
+def test_completion_timeline(api: httpx.Client) -> None:
+    resp = api.get("jobs/completion-timeline", params={"window_days": 5})
+    if resp.status_code == 404:
+        pytest.skip("the Python service, retired by #380, has no completion timeline")
+    timeline = validate(schemas.CompletionTimeline, resp)
+    assert timeline.window_days == 5 and len(timeline.rows) == 5
+
+
 def test_running_processes(api: httpx.Client) -> None:
     validate(schemas.RunningProcesses, api.get("metrics/processes/running"))
 
