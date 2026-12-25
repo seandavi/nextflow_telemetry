@@ -441,6 +441,7 @@ export interface DaemonAgentResponse {
   max_concurrent_runs: number | null
   active_runs: number
   status: 'idle' | 'running'
+  blocked_reason?: string | null
   last_seen_at: string
   started_at: string
   is_active: boolean

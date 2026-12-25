@@ -87,6 +87,7 @@ class DaemonHeartbeatRequest(Ignoring):
     max_concurrent_runs: int | None = None
     active_runs: int | None = None
     status: Literal["idle", "running", "stopped"] = "idle"
+    blocked_reason: str | None = None
 
 
 class CloseRunRequest(BaseModel):
@@ -262,6 +263,7 @@ class Daemon(Loose):
     workflow_id: str | None
     last_seen_at: datetime | None
     is_active: bool
+    blocked_reason: str | None
 
 
 class Stats(Loose):

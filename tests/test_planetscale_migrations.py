@@ -51,7 +51,7 @@ def baseline_url(db_asyncpg_url: str) -> str:
 def test_baseline_tables(baseline_url: str) -> None:
     async def check(con: AsyncConnection) -> None:
         assert await _table_names(con) == BASELINE_TABLES
-        assert await _all(con, "select version_num from alembic_version") == [("d4e1a7b3",)]
+        assert await _all(con, "select version_num from alembic_version") == [("e5f2b8c4",)]
 
     _with_connection(baseline_url, check)
 

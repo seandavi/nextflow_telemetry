@@ -87,6 +87,7 @@ export const DaemonHeartbeatRequest = z.looseObject({
   max_concurrent_runs: z.number().int().nullish(),
   active_runs: z.number().int().nullish(),
   status: z.enum(["idle", "running", "stopped"]).nullish(),
+  blocked_reason: z.string().nullish().describe("Why the daemon is claiming nothing; omit when it isn't blocked"),
 });
 
 export const CloseRunRequest = z.object({ run_name: z.string() });
@@ -275,6 +276,7 @@ export const Daemon = z.looseObject({
   workflow_id: z.string().nullable(),
   last_seen_at: isoNull,
   is_active: z.boolean(),
+  blocked_reason: z.string().nullable(),
 });
 
 export const Stats = z.object({

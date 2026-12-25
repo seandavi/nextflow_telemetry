@@ -307,6 +307,8 @@ def daemons_section(r, args):
             flagstr = "  <-- STALE"
         if d.get("is_active", True) is not False:
             check_client_drift(r, d)
+            if d.get("blocked_reason"):
+                r.flag(f"daemon {d['agent_id']} is claiming nothing: {d['blocked_reason']}")
         r.say(f"  {d['agent_id']:<40} status={d.get('status')} "
               f"active_runs={d.get('active_runs')} last_seen={seen}{flagstr}")
 

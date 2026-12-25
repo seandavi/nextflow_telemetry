@@ -50,6 +50,7 @@ _SQUEUE_TIMEOUT_SECONDS = 30
 
 from .client import JobClient
 from .config import ClientConfig
+from .credentials import CredentialCheck
 from .srr import derive_sample_id
 from .submission import (
     TemplatePathMissingError,
@@ -264,7 +265,7 @@ def daemon(
         async with JobClient(cfg) as client:
             await client.report_submitted(run_name=run_name, sample_ids=sample_ids, executor_job_id=job_id)
 
-    async def _heartbeat(cfg: ClientConfig, agent_id: str, active_runs: int, status: str) -> None:
+    async def _heartbeat(cfg: ClientConfig, agent_id: str, active_runs: int, status: str, blocked_reason: str | None) -> None:
         payload = {
             "agent_id": agent_id,
             "hostname": socket.gethostname(),
@@ -277,6 +278,7 @@ def daemon(
             "max_concurrent_runs": cfg.submission.max_concurrent_runs,
             "active_runs": active_runs,
             "status": status,
+            "blocked_reason": blocked_reason,
         }
         async with JobClient(cfg) as client:
             await client.post_heartbeat(payload)
@@ -287,13 +289,20 @@ def daemon(
 
     hostname = socket.gethostname()
     agent_id = hostname
+    credentials = CredentialCheck()
 
-    def _safe_heartbeat(cfg: ClientConfig, active: int, status: str) -> None:
+    def _safe_heartbeat(cfg: ClientConfig, active: int, status: str, blocked_reason: str | None = None) -> None:
         """Heartbeat is observability only — never let it crash or stall the loop."""
         try:
-            asyncio.run(_heartbeat(cfg, agent_id, active, status))
+            asyncio.run(_heartbeat(cfg, agent_id, active, status, blocked_reason))
         except Exception as e:
             typer.echo(f"  WARN: heartbeat failed (API unreachable?): {e}", err=True)
+
+    def _blocked(reason: str) -> None:
+        """Claim nothing this cycle and tell the server why (#556, #557)."""
+        typer.echo(f"  BLOCKED: {reason} — claiming nothing, retrying in {poll_interval}s", err=True)
+        _safe_heartbeat(cfg, active, "running" if active > 0 else "idle", reason)
+        time.sleep(poll_interval)
 
     def _stop(signum: int, _frame: object) -> None:
         """Report "stopped", so a quick restart gets a new started_at (#209), then die of *signum*.
@@ -343,11 +352,9 @@ def daemon(
         if mode == "slurm" and max_concurrent is not None:
             counted = _count_active_slurm_jobs()
             if counted is None:
-                typer.echo(f"  Active SLURM jobs unknown — claiming nothing, retrying in {poll_interval}s", err=True)
-                # Repeat the last known count: the server stores a missing one as 0,
-                # which deploy_clients.sh reads as safe to restart.
-                _safe_heartbeat(cfg, active, "running")
-                time.sleep(poll_interval)
+                # `active` stays the last known count: the server stores a missing one
+                # as 0, which deploy_clients.sh reads as safe to restart.
+                _blocked("squeue failed, so the number of active SLURM jobs is unknown")
                 continue
             active = counted
             if active >= max_concurrent:
@@ -357,6 +364,14 @@ def daemon(
                 continue
         else:
             active = 0
+
+        # Only the shared SLURM template needs these; a site's own may not.
+        template = cfg.submission.template_path
+        if mode == "slurm" and template is not None and template.name == "submit_slurm.sh.j2":
+            problem = credentials.problem(cfg.profile, inherits_env=not cfg.submission.slurm_export_none)
+            if problem:
+                _blocked(problem)
+                continue
 
         _safe_heartbeat(cfg, active, "running" if active > 0 else "idle")
 

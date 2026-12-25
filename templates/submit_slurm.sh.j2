@@ -27,11 +27,7 @@ export GOOGLE_APPLICATION_CREDENTIALS=$NF_TEL_CREDS
 # GitHub API calls are capped at 60/h per (shared, NATed) cluster address.
 # ~/.nf_tel.github, mode 600, `export GITHUB_TOKEN=...` from GSM.
 [ -r ~/.nf_tel.github ] && source ~/.nf_tel.github
-{% if 'r2' in profile.split(',') %}if [ -z "$R2_ACCOUNT_ID" ] || [ -z "$R2_ACCESS_KEY_ID" ] || [ -z "$R2_SECRET_ACCESS_KEY" ]; then
-  echo "profile {{ profile }} needs R2_ACCOUNT_ID, R2_ACCESS_KEY_ID, R2_SECRET_ACCESS_KEY (~/.nf_tel.r2); not starting" >&2
-  exit 2
-fi
-{% endif %}[ -n "$NF_TEL_MODULES" ] && module load $NF_TEL_MODULES
+[ -n "$NF_TEL_MODULES" ] && module load $NF_TEL_MODULES
 # Some nextflow modules set NXF_HOME to scratch, which purges the pipeline
 # asset; re-assert the persistent values after loading modules.
 export NXF_HOME=$NF_TEL_NXF_HOME
@@ -59,6 +55,19 @@ cleanup() {
   fi
 }
 trap cleanup EXIT
+
+# The daemon checks these before claiming (#556); this catches a file that changed while the
+# job was queued. Failing through run-wrapper tells the server now, not at the 168 h backstop.
+MISSING=
+for v in GITHUB_TOKEN{% if 'r2' in profile.split(',') %} R2_ACCOUNT_ID R2_ACCESS_KEY_ID R2_SECRET_ACCESS_KEY{% endif %}; do
+  [ -n "${!v:-}" ] || MISSING="$MISSING $v"
+done
+if [ -n "$MISSING" ]; then
+  nf-client run-wrapper --run-name {{ run_name }} --telemetry-url {{ event_url | default(server_url) }} -- \
+    bash -c 'echo "missing credentials:$1 (~/.nf_tel.github, ~/.nf_tel.r2); not starting" >&2; exit 2' _ "$MISSING"
+  NF_EXIT=2
+  exit 2
+fi
 
 # Per-run pipeline checkout (#192). A shared $NXF_HOME/assets checkout breaks
 # two ways: runs starting together race on its .git/index lock ("Repository
