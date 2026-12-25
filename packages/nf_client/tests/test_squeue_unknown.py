@@ -58,11 +58,11 @@ def test_daemon_claims_nothing_while_blocked(monkeypatch, tmp_path):
 
     monkeypatch.setattr(cli, "JobClient", Client)
     monkeypatch.setattr(cli, "_count_active_slurm_jobs", lambda: next(counts))
-    monkeypatch.setattr(cli.CredentialCheck, "problem", lambda self, profile: next(problems))
+    monkeypatch.setattr(cli.CredentialCheck, "problem", lambda self, profile, inherits_env: next(problems))
     monkeypatch.setattr(cli.time, "sleep", lambda s: None)
     monkeypatch.setattr(cli.signal, "signal", lambda *a: None)
     config = tmp_path / "client.yaml"
-    config.write_text("server_url: http://x\nsubmission: {mode: slurm, max_concurrent_runs: 2}\n")
+    config.write_text("server_url: http://x\nsubmission: {mode: slurm, max_concurrent_runs: 2, template_path: /x/submit_slurm.sh.j2}\n")
 
     result = CliRunner().invoke(cli.app, ["daemon", "--config", str(config)])
 

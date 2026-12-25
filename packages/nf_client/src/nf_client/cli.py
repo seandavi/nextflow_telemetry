@@ -365,10 +365,13 @@ def daemon(
         else:
             active = 0
 
-        # Only submit_slurm.sh.j2 reads the ~/.nf_tel.* files.
-        if mode == "slurm" and (problem := credentials.problem(cfg.profile)):
-            _blocked(problem)
-            continue
+        # Only the shared SLURM template needs these; a site's own may not.
+        template = cfg.submission.template_path
+        if mode == "slurm" and template is not None and template.name == "submit_slurm.sh.j2":
+            problem = credentials.problem(cfg.profile, inherits_env=not cfg.submission.slurm_export_none)
+            if problem:
+                _blocked(problem)
+                continue
 
         _safe_heartbeat(cfg, active, "running" if active > 0 else "idle")
 

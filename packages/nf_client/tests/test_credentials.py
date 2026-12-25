@@ -12,7 +12,7 @@ R2 = "export R2_ACCOUNT_ID=a R2_ACCESS_KEY_ID=b R2_SECRET_ACCESS_KEY=c\n"
 @pytest.fixture
 def home(tmp_path, monkeypatch):
     monkeypatch.setenv("HOME", str(tmp_path))
-    # What the daemon itself has must not count: jobs don't inherit it.
+    # What the daemon itself has must not count unless jobs inherit it.
     monkeypatch.setenv("GITHUB_TOKEN", "from-the-login-shell")
     (tmp_path / ".nf_tel.github").write_text("export GITHUB_TOKEN=good\n")
     (tmp_path / ".nf_tel.r2").write_text(R2)
@@ -49,6 +49,13 @@ def test_missing_token_ignores_the_daemons_own(home, github):
     (home / ".nf_tel.github").unlink()
     assert "GITHUB_TOKEN is missing" in credentials.CredentialCheck().problem("alpine")
     assert github["tokens"] == []
+
+
+def test_inherited_token_counts_when_jobs_inherit_the_environment(home, github):
+    """Anvil sets slurm_export_none: false."""
+    (home / ".nf_tel.github").unlink()
+    assert credentials.CredentialCheck().problem("anvil", inherits_env=True) is None
+    assert github["tokens"] == ["Bearer from-the-login-shell"]
 
 
 def test_r2_keys_needed_only_with_the_r2_profile(home, github):

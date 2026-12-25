@@ -23,24 +23,24 @@ _SCRIPT = (
 )
 
 
-def _job_credentials() -> dict[str, str]:
-    """The credentials a job would see. The daemon's own are dropped: jobs don't inherit them."""
-    env = {k: v for k, v in os.environ.items() if k not in _VARS}
+def _job_credentials(inherits_env: bool) -> dict[str, str]:
+    """The credentials a job would see: the daemon's own count only if jobs inherit them."""
+    env = {k: v for k, v in os.environ.items() if inherits_env or k not in _VARS}
     out = subprocess.run(["bash", "-c", _SCRIPT], env=env, capture_output=True, text=True, timeout=30, check=True).stdout
     return dict(zip(_VARS, out.split("\0"), strict=False))
 
 
 class CredentialCheck:
-    """`problem(profile)` names what stops jobs from running, or None. Never contains a secret."""
+    """`problem(...)` names what stops jobs from running, or None. Never contains a secret."""
 
     def __init__(self) -> None:
         self._token: str | None = None
         self._verdict: str | None = None
         self._recheck_at = 0.0
 
-    def problem(self, profile: str) -> str | None:
+    def problem(self, profile: str, *, inherits_env: bool = False) -> str | None:
         try:
-            creds = _job_credentials()
+            creds = _job_credentials(inherits_env)
         except (OSError, subprocess.SubprocessError) as e:
             return f"could not read credentials: {type(e).__name__}"
         if not creds["GITHUB_TOKEN"]:
