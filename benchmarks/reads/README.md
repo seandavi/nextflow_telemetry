@@ -1,7 +1,7 @@
 # Benchmark read set
 
-200 samples for testing profilers and pipeline changes on real reads. **Proposed list: nothing is
-downloaded yet.** It replaces the unplanned archive of `rarefied.fastq` files deleted in #555.
+200 samples for testing profilers and pipeline changes on real reads. **Nothing is downloaded
+yet.** It replaces the unplanned archive of `rarefied.fastq` files deleted in #555.
 
 - [`samples.tsv`](samples.tsv): the samples, with accessions. This is the record.
 - [`select_samples.py`](select_samples.py): how they were picked (fixed seed; study by study within
@@ -36,6 +36,7 @@ are temporary.
 - It is chosen for variety, not to represent the corpus. Don't use it to estimate corpus averages.
 - Mouse samples have had *human* reads removed, not mouse reads, so `surviving` does not measure their
   mouse DNA.
-- `BoktorJC_2023` and `KartalE_2022` are left out: many of their samples were profiled from one mate only.
+- `BoktorJC_2023` and `KartalE_2022` are left out: SRA's copies of many of their runs
+  are incomplete, so the recorded depths are wrong (seandavi/curatedMetagenomicsNextflow#158).
 - Failed jobs are left out. They published nothing, and most failed while downloading.
 - 30 runs have no FASTQ at ENA and must come from SRA.

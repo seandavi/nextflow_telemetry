@@ -27,7 +27,7 @@ STUDY_SITE = {
     "ThiruppathyD_2025": "skin", "MoustafaA_2018": "urine",
     "LeeG_2026": "gut", "YoonS_2023": "gut", "PRJNA1573223": "gut", "PRJEB15388": "gut",
 }
-# Many of their samples were profiled from one mate only (SRA's copy lacks the other), so their depths are wrong.
+# SRA's copies of many of their runs are incomplete, so their depths are wrong (curatedMetagenomicsNextflow#158).
 EXCLUDE = ("BoktorJC_2023", "KartalE_2022")
 # Host DNA, and depth, that suit a general sample. Extremes have strata of their own.
 OK = "surviving >= 0.5 and reads between 5e6 and 1.5e8"
