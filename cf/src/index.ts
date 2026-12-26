@@ -686,6 +686,20 @@ api.post("/admin/requeue-dead-letter", describeRoute({ summary: "Return dead-let
   return c.json({ requeued: await (await store(c)).requeueDeadLetter(parsed.data) });
 });
 
+api.post("/admin/rerun-completed", describeRoute({
+  summary: "Return completed jobs to pending, to run them again on the current revision",
+  tags: ["admin"],
+  requestBody: { content: { "application/json": { schema: resolver(S.RerunCompletedRequest) } } },
+  responses: {
+    "200": { description: "The job ids returned to pending; jobs that weren't completed are left alone", content: { "application/json": { schema: resolver(S.RerunCompleted) } } },
+    "422": { description: "job_ids is missing, empty or malformed" },
+  },
+}), async (c) => {
+  const parsed = S.RerunCompletedRequest.safeParse(await json(c));
+  if (!parsed.success) return c.json({ detail: "job_ids (non-empty list of integers) is required" }, 422);
+  return c.json({ requeued: await (await store(c)).rerunCompleted(parsed.data.job_ids) });
+});
+
 api.post("/admin/archive-retired", describeRoute({ summary: "Archive retired versions' jobs to R2 now instead of at the daily 06:00 UTC cron (?workflow_pk=)", tags: ["admin"], responses: { "200": { description: "OK" }, "422": { description: "workflow_pk is not an integer" } } }), async (c) => {
   const pk = c.req.query("workflow_pk");
   if (pk !== undefined && (int4Param(pk) ?? -1) < 0) return c.json({ detail: "workflow_pk must be an integer" }, 422);
