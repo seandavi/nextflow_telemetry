@@ -550,6 +550,8 @@ export const RequeueDeadLetterRequest = z.strictObject({
   job_ids: z.array(Int4).nullish(),
 });
 
+export const RerunCompletedRequest = z.strictObject({ job_ids: z.array(Int4).min(1) });
+
 export const BulkRegistered = z.object({
   received: z.number().int(),
   samples_inserted: z.number().int(),
@@ -627,3 +629,4 @@ export const DeadLetterList = z.object({
 });
 
 export const RequeuedDeadLetter = z.object({ requeued: z.number().int() });
+export const RerunCompleted = z.object({ requeued: z.array(z.number().int()) });

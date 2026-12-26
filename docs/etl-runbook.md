@@ -142,6 +142,25 @@ registrations sharing a sample key are untouched:
 DELETE FROM lake.cmgd.qc_metrics WHERE workflow_id = 'cmgd_humann3.9' AND version = '2.3.0';
 ```
 
+## Rerunning samples whose results are wrong
+
+`nf-etl rerun` runs completed samples again on the registration's current revision, for
+results that turned out wrong (first used for incomplete SRA downloads,
+seandavi/curatedMetagenomicsNextflow#158). `keys.txt` has one sample key per line.
+
+```sh
+export NF_OPERATOR_TOKEN=$(gcloud secrets versions access latest --secret=cdsci-nf-telemetry-v2-api-token --project=cdsci-infra)
+export CU_OPENALEX_LAKE_BACKEND=postgres
+uv run nf-etl rerun --registration cmgd_mpa4.2/2.3.0 --keys keys.txt             # counts only
+uv run nf-etl rerun --registration cmgd_mpa4.2/2.3.0 --keys keys.txt --execute
+```
+
+It returns their jobs to pending, deletes each sample's `MARK_COMPLETE` so the old files
+no longer count as published, and deletes their rows from the lake. The new results are
+ingested by the normal tick. **Until then the samples are missing from the lake**, and one
+that fails its rerun stays missing. Published releases don't change. Only completed jobs are
+rerun; the output lists keys it skipped. If it stops halfway, run it again.
+
 ## Backfilling a new table
 
 When a registration gets a spec for a new table, new samples get it from the next

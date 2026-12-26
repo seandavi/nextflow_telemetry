@@ -861,6 +861,19 @@ export class ControlStore {
     });
   }
 
+  /**
+   * Return completed jobs to pending, for samples whose results turned out wrong. The published
+   * files and lake rows of the old run are the caller's to clear (`nf-etl rerun`).
+   */
+  async rerunCompleted(jobIds: number[]): Promise<number[]> {
+    const rows = await this.rows(
+      `update jobs set status = 'pending', retry_count = 0, run_name = null, completed_at = null
+        where id = any($1::int[]) and status = 'completed' returning id`,
+      [jobIds],
+    );
+    return rows.map((r) => r.id as number).sort((a, b) => a - b);
+  }
+
   /** Return a workflow's running and failed jobs to pending, resolving the dead letters of the failed ones. */
   async resetJobsToPending(workflowPk: number): Promise<number> {
     return tx(this.db, async () => {

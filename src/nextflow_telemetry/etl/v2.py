@@ -79,6 +79,14 @@ def jobs(client: httpx.Client, reg: Registration, status: str | None = None) -> 
         after = items[-1]["job_id"]
 
 
+def rerun_completed(client: httpx.Client, job_ids: list[int], token: str) -> list[int]:
+    """Return completed jobs to pending; the ids that were (the only write here)."""
+    r = client.post(f"{API_URL}/api/admin/rerun-completed", json={"job_ids": job_ids},
+                    headers={"Authorization": f"Bearer {token}"})
+    r.raise_for_status()
+    return r.json()["requeued"]
+
+
 def biosamples(client: httpx.Client, collections: Sequence[str]) -> dict[str, str]:
     """sample_id -> BioSample for the samples of ``collections`` that have one
     (job items don't carry it)."""
