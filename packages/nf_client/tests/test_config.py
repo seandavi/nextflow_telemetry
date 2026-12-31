@@ -59,7 +59,8 @@ def test_deployed_cluster_configs_load_and_gate_dispatch(monkeypatch):
     cfgs = {c: ClientConfig.from_yaml(root / f"client-{c}.yaml") for c in ("alpine", "anvil", "bridges2", "fasrc")}
     assert cfgs["alpine"].dispatch.workflow_id == ["cmgd_humann4a2", "cmgd_mpa4.2"]
     assert cfgs["alpine"].submission.defaults["task_qos"] == "cpu-normal"  # tasks need a qos <= 24 h
-    assert cfgs["anvil"].dispatch.workflow_id == ["cmgd_humann4a2", "cmgd_mpa4.2"]
+    # cmgd_asp2 only on Anvil: its costs are for one machine (lwaldron/humann-accel#39)
+    assert cfgs["anvil"].dispatch.workflow_id == ["cmgd_humann4a2", "cmgd_mpa4.2", "cmgd_asp2"]
     assert cfgs["bridges2"].dispatch.workflow_id == ["cmgd_humann4a2", "cmgd_mpa4.2"]
     assert cfgs["bridges2"].submission.max_concurrent_runs == 6
     assert cfgs["fasrc"].dispatch.workflow_id == ["cmgd_mpa4.2"]  # HUMAnN databases aren't staged there
