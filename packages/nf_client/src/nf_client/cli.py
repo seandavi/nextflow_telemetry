@@ -48,7 +48,7 @@ _STOP_SECONDS = 3
 # A hung squeue must not block the daemon (#557).
 _SQUEUE_TIMEOUT_SECONDS = 30
 
-from .client import JobClient
+from .client import JobClient, agent_id
 from .config import SHARED_SLURM_TEMPLATE, ClientConfig
 from .credentials import CredentialCheck
 from .pipeline_mirror import Backoff, MirrorError, PipelineCopy, prepare
@@ -278,9 +278,9 @@ def daemon(
         async with JobClient(cfg) as client:
             await client.report_submitted(run_name=run_name, sample_ids=sample_ids, executor_job_id=job_id)
 
-    async def _heartbeat(cfg: ClientConfig, agent_id: str, active_runs: int, status: str, blocked_reason: str | None) -> None:
+    async def _heartbeat(cfg: ClientConfig, active_runs: int, status: str, blocked_reason: str | None) -> None:
         payload = {
-            "agent_id": agent_id,
+            "agent_id": agent_id(),
             "hostname": socket.gethostname(),
             "workflow_id": ",".join(cfg.dispatch.workflow_id) if cfg.dispatch.workflow_id else None,
             "profile": cfg.profile,
@@ -300,15 +300,13 @@ def daemon(
     run_number = 0
     active = 0
 
-    hostname = socket.gethostname()
-    agent_id = hostname
     credentials = CredentialCheck()
     mirror_backoff = Backoff()
 
     def _safe_heartbeat(cfg: ClientConfig, active: int, status: str, blocked_reason: str | None = None) -> None:
         """Heartbeat is observability only — never let it crash or stall the loop."""
         try:
-            asyncio.run(_heartbeat(cfg, agent_id, active, status, blocked_reason))
+            asyncio.run(_heartbeat(cfg, active, status, blocked_reason))
         except Exception as e:
             typer.echo(f"  WARN: heartbeat failed (API unreachable?): {e}", err=True)
 

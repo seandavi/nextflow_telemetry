@@ -96,3 +96,15 @@ def test_blocked_daemon_is_flagged(monkeypatch):
     r = mod.Report()
     mod.daemons_section(r, argparse.Namespace(api="x", daemon_stale_min=15))
     assert r.attention == ["daemon bad is claiming nothing: GITHUB_TOKEN is missing"]
+
+
+def test_failures_are_counted_by_cluster_with_blank_as_unknown(monkeypatch):
+    rows = [("alpine", "failed"), ("alpine", "completed"), ("anvil", "completed"), ("anvil", "expired"),
+            (None, "failed"), ("", "completed")]
+    listed = [{"run_name": f"r{i}", "cluster": c, "status": s} for i, (c, s) in enumerate(rows)]
+    listed.append({"run_name": "old", "status": "failed"})  # a Worker from before the column
+    monkeypatch.setattr(mod, "get", lambda api, path: {"runs": listed} if path == "/api/runs" else {})
+    r = mod.Report()
+    mod.runs_section(r, argparse.Namespace(api="", daemon_stale_min=15, run_max_hours=18))
+    assert "  failed or expired, by cluster (newest 7 runs): alpine 1/2, anvil 1/2, unknown 2/3" in r.lines
+    assert r.verdict() == "GREEN"

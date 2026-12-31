@@ -19,7 +19,7 @@ import {
   AccessionError, BULK_MAX_BYTES, BulkParseError, BulkTooLarge, EnaError,
   classifySource, dropNonMetagenomic, estimate, fetchEnaRuns, groupSamples, libraryComposition, parseBulkNdjson,
 } from "./registration-input";
-import { connect } from "./db";
+import { connect, pgText } from "./db";
 import { ProcessMetrics, QueryParamError, historyFilter, intParam, strParam } from "./process-metrics";
 import { RunDO } from "./run-do";
 import { SinkDO } from "./sink-do";
@@ -84,7 +84,11 @@ api.post("/dispatch/batch", describeRoute({ summary: "Claim a batch of pending j
   const workflowIds = body.workflow_id == null ? null : ([] as string[]).concat(body.workflow_id)
     .flatMap((x) => String(x).split(",")).map((x) => x.trim()).filter(Boolean);
 
-  const batch = await (await store(c)).claimBatch(limit, workflowIds?.length ? workflowIds : null, body.workflow_version || null);
+  const batch = await (await store(c)).claimBatch(limit, workflowIds?.length ? workflowIds : null, body.workflow_version || null, {
+    // Blank or malformed is unknown, never a refused claim (#559).
+    cluster: pgText(body.cluster)?.trim() || null,
+    agent_id: pgText(body.agent_id)?.trim() || null,
+  });
   if (!batch) return c.body(null, 204);
   return c.json(batch);
 });

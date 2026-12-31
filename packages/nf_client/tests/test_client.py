@@ -1,6 +1,7 @@
 """Unit tests for the nf_client protocol library."""
 from __future__ import annotations
 
+import json
 import textwrap
 from pathlib import Path
 
@@ -91,6 +92,21 @@ async def test_fetch_next_batch_returns_none_on_204(config: ClientConfig):
             batch = await client.fetch_next_batch()
 
     assert batch is None
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("cluster", ["alpine", None])
+async def test_claim_names_the_cluster_and_agent(config: ClientConfig, monkeypatch, cluster):
+    monkeypatch.setattr("socket.gethostname", lambda: "login07")
+    config = config.model_copy(update={"cluster": cluster})
+    with respx.mock(base_url="http://test.local") as mock:
+        route = mock.post("/dispatch/batch").mock(return_value=httpx.Response(204))
+        async with JobClient(config) as client:
+            await client.fetch_next_batch()
+    body = json.loads(route.calls.last.request.content)
+    assert body["agent_id"] == "login07"
+    assert body.get("cluster") == cluster
+    assert ("cluster" in body) == (cluster is not None)
 
 
 @pytest.mark.asyncio

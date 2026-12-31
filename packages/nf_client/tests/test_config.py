@@ -57,6 +57,7 @@ def test_deployed_cluster_configs_load_and_gate_dispatch(monkeypatch):
         monkeypatch.setenv(var, "x")
     root = Path(__file__).resolve().parents[3] / "config"
     cfgs = {c: ClientConfig.from_yaml(root / f"client-{c}.yaml") for c in ("alpine", "anvil", "bridges2", "fasrc")}
+    assert {c: cfg.cluster for c, cfg in cfgs.items()} == {c: c for c in cfgs}  # stored on runs (#559)
     # cmgd_asp2 only on Alpine: its costs are for one machine (lwaldron/humann-accel#39)
     assert cfgs["alpine"].dispatch.workflow_id == ["cmgd_humann4a2", "cmgd_mpa4.2", "cmgd_asp2", "cmgd_test"]
     assert cfgs["alpine"].submission.defaults["task_qos"] == "cpu-normal"  # tasks need a qos <= 24 h

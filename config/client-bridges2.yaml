@@ -6,6 +6,7 @@ event_url: "https://nf-telemetry.seandavi.workers.dev/api"
 weblog_url: "https://nf-telemetry.seandavi.workers.dev/telemetry"
 token: "${NF_OPERATOR_TOKEN}"
 
+cluster: "bridges2"   # stored on every run claimed here (#559); keep it stable
 profile: "bridges2,r2"   # R2 output (ADR 0008); needs ~/.nf_tel.r2 and Nextflow >= 25.04
 continuous: true
 

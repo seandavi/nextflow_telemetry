@@ -114,6 +114,9 @@ class ClientConfig(BaseModel):
     # Usually supplied via the NF_OPERATOR_TOKEN env var rather than YAML;
     # the env var overrides this field. Empty ⇒ no Authorization header sent.
     token: str | None = None
+    # Stable name of this cluster, stored on every run it claims (#559). Not the hostname:
+    # login nodes change. Unset means the run's cluster is unknown.
+    cluster: str | None = None
     profile: str = Field(default="standard", description="Nextflow profile passed as -profile to nextflow run. HPC-specific (e.g. 'anvil', 'alpine').")
     continuous: bool = Field(default=False, description="Keep daemon running when queue is empty, polling for new jobs.")
     dispatch: DispatchConfig = Field(default_factory=DispatchConfig)

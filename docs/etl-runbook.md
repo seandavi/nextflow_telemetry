@@ -268,8 +268,18 @@ uv run nf-etl deliver ... --sync             # build and upload
 A same-day rebuild replaces that day's folder; earlier dates are left alone.
 Every table is gzipped with mtime 0, so a rebuild of the same data gives the same
 checksums. `index.html` and the README summarize the samples rather than listing
-them; the per-sample rows, including the `qc_low_feature_tables` flag, are in
-`samples.tsv.gz`.
+them; the per-sample rows are in `samples.tsv.gz`, with two QC flags that list tables:
+
+- `qc_low_feature_tables`: the sample reports fewer than half the non-zero columns of the
+  median sample in its own collection, so studies of different depth aren't compared with
+  each other. A sample in several requested collections is flagged when it is low in any.
+  `_relab` tables aren't checked: same features as the raw table.
+- `qc_empty_tables`: the sample's row is present but all zero (say, no pathway reached
+  HUMAnN's threshold). These rows are left out of the medians and aren't flagged as low. A
+  sample whose output file is missing has no row in that table and gets neither flag.
+
+Deliverables built before #351 took one median over all collections and had no
+`qc_empty_tables`.
 
 
 ## Sample metadata (nf-meta, ADR 0012)
