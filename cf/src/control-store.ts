@@ -794,9 +794,11 @@ export class ControlStore {
       }
       if (trace && (event === "process_submitted" || event === "process_started" || event === "process_completed")) {
         const taskId = pgText(trace.task_id);
-        if (taskId !== null) await this.insertTaskEvent(runName, event, body, trace, sampleId, taskId);
-        // A probe whose `started` was lost. Other runs launched too long ago to say anything about now.
-        await this.launched(runName, { probeOnly: true });
+        if (taskId !== null) {
+          const first = await this.launchIsNews(runName);
+          await this.insertTaskEvent(runName, event, body, trace, sampleId, taskId);
+          if (first) await this.launched(runName); // `started` was lost, or is late
+        }
       }
       if (event === "completed") {
         await this.db.query(`update runs set completed_payload = $2::jsonb where run_name = $1`, [runName, pgJson(body)]);
@@ -1096,6 +1098,7 @@ export class ControlStore {
 
   /** claimed or submitted -> running. Only moves forward, so a late duplicate can't resurrect a closed run. */
   private async markRunning(runName: string, runId: string | null): Promise<void> {
+    const first = await this.launchIsNews(runName);
     const n = await this.count(
       `update runs set status = 'running', run_id = $2, started_at = now(), claim_expires_at = null,
               submit_deadline = case when liveness_deadline is null
@@ -1108,7 +1111,7 @@ export class ControlStore {
         `update jobs set status = 'running' where run_name = $1 and status in ('claimed', 'submitted')`,
         [runName],
       );
-      await this.launched(runName, { probeOnly: false });
+      if (first) await this.launched(runName);
     }
   }
 
@@ -1200,6 +1203,7 @@ export class ControlStore {
     const run = await this.first(`select status, cluster from runs where run_name = $1 for update`, [runName]);
     if (!run) return null;
     const already_closed = RUN_TERMINAL.includes(run.status);
+    const first = launch === "launched" && (await this.launchIsNews(runName));
     if (!already_closed) {
       await this.db.query(
         `update runs set status = $2, completed_at = now(), slurm_reason = coalesce($3, slurm_reason),
@@ -1252,7 +1256,8 @@ export class ControlStore {
         [dead, runName, why],
       );
     }
-    if (!already_closed) await this.settleLaunch(runName, run.cluster, launch, reason ?? "run closed");
+    if (first) await this.launched(runName);
+    else if (!already_closed && launch !== "launched") await this.settleLaunch(runName, run.cluster, launch, reason ?? "run closed");
     return { already_closed, swept: inflight.length };
   }
 
@@ -1273,7 +1278,10 @@ export class ControlStore {
     return { refused: null, probe: true };
   }
 
-  /** What a wrapper that exited non-zero says about the launch. No duration means we can't tell. */
+  /**
+   * What a wrapper that exited non-zero says about the launch. Without a word from Nextflow, a
+   * long run or no duration means we can't tell.
+   */
   private async failedWrapperLaunch(runName: string, durationSeconds: number | null): Promise<Launch> {
     const run = await this.first(
       `select started_at is not null or exists (select 1 from task_events where run_name = $1) as started
@@ -1281,31 +1289,42 @@ export class ControlStore {
       [runName],
     );
     if (run?.started) return "launched";
-    if (durationSeconds === null) return "unknown";
-    return durationSeconds <= LAUNCH_FAILURE_MAX_SECONDS ? "failed" : "launched";
+    return durationSeconds !== null && durationSeconds <= LAUNCH_FAILURE_MAX_SECONDS ? "failed" : "unknown";
+  }
+
+  /**
+   * Whether evidence of a launch arriving now is the run's first. Ask before storing the evidence.
+   * Later evidence says nothing about the cluster now, so it must not clear a newer count or breaker.
+   */
+  private async launchIsNews(runName: string): Promise<boolean> {
+    const run = await this.first(
+      `select status <> all($2::text[]) and started_at is null
+              and not exists (select 1 from task_events where run_name = $1) as news
+         from runs where run_name = $1`,
+      [runName, RUN_TERMINAL],
+    );
+    return run?.news === true;
   }
 
   /** A launch closes the breaker of the run's cluster and resets its count. A held one stays: only an admin closes that. */
-  private async launched(runName: string, opts: { probeOnly: boolean }): Promise<void> {
+  private async launched(runName: string): Promise<void> {
     await this.db.query(
       `update cluster_breakers b
           set state = 'closed', failed_launches = 0, wait_seconds = null, probe_at = null, probe_run = null, updated_at = now()
          from runs r
         where r.run_name = $1 and b.cluster = r.cluster and b.state <> 'held'
-          and (b.state = 'open' or b.failed_launches > 0)
-          and (not $2::boolean or b.probe_run = r.run_name)`,
-      [runName, opts.probeOnly],
+          and (b.state = 'open' or b.failed_launches > 0)`,
+      [runName],
     );
   }
 
   /**
-   * Apply a closed run to its cluster's breaker. A second failed launch in a row opens it. A probe
-   * that ends in any way but a launch doubles the wait. Other runs that fail while it is open
-   * were claimed before it opened, so they are only counted.
+   * Apply a run that closed without a launch to its cluster's breaker. A second failed launch in
+   * a row opens it. A probe that ends this way doubles the wait. Other runs that fail while it is
+   * open were claimed before it opened, so they are only counted.
    */
-  private async settleLaunch(runName: string, cluster: string | null, launch: Launch, why: string): Promise<void> {
+  private async settleLaunch(runName: string, cluster: string | null, launch: Exclude<Launch, "launched">, why: string): Promise<void> {
     if (cluster === null) return;
-    if (launch === "launched") return this.launched(runName, { probeOnly: true });
     const failed = launch === "failed";
     // The run may have been claimed before the breaker table existed.
     if (failed) await this.db.query(`insert into cluster_breakers (cluster) values ($1) on conflict (cluster) do nothing`, [cluster]);

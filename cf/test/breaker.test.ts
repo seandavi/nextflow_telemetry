@@ -153,6 +153,46 @@ describe("breaker", () => {
     expect(await breaker()).toMatchObject({ state: "closed", failed_launches: 1 });
   });
 
+  const task = (run: string, event: string, task_id = 1) =>
+    weblog(run, event, { trace: { task_id, process: "p", status: "RUNNING" } });
+  const succeed = (run: string) => weblog(run, "completed", { metadata: { workflow: { success: true } } });
+
+  it.each([
+    ["a task event and `completed`", async (r: string) => { await task(r, "process_started"); await succeed(r); }],
+    ["a task event only", (r: string) => task(r, "process_started")],
+    ["`completed` only", succeed],
+    ["the wrapper's exit 0 only", (r: string) => exit(r, 0, 9000)],
+  ])("starts the count again when `started` was lost and the launch shows in %s", async (_, end) => {
+    await seed(3);
+    await failLaunch("alpine", 1);
+    await end((await launch("alpine", 1)).run_name);
+    expect(await breaker()).toMatchObject({ state: "closed", failed_launches: 0 });
+    await failLaunch("alpine", 1);
+    expect(await breaker()).toMatchObject({ state: "closed", failed_launches: 1 });
+  });
+
+  it.each([["started"], ["process_started"]])("keeps a newer count when a run known from `%s` sends more", async (firstEvent) => {
+    await seed(3);
+    const { run_name } = await launch("alpine", 1);
+    await task(run_name, firstEvent);
+    await failLaunch("alpine", 1);
+    await task(run_name, "process_submitted", 2);
+    await weblog(run_name, "started");
+    await succeed(run_name);
+    await exit(run_name, 0, 9000);
+    await task(run_name, "process_completed", 2);
+    expect(await breaker()).toMatchObject({ state: "closed", failed_launches: 1 });
+  });
+
+  it("keeps a newer count when a task event arrives after its run closed", async () => {
+    await seed(3);
+    const { run_name } = await launch("alpine", 1);
+    await exit(run_name, 0, 9000);
+    await failLaunch("alpine", 1);
+    await task(run_name, "process_completed");
+    expect(await breaker()).toMatchObject({ failed_launches: 1 });
+  });
+
   it("probes with one sample, one probe at a time, and closes when it launches", async () => {
     await seed(5);
     await openAndWait();
@@ -195,6 +235,25 @@ describe("breaker", () => {
       expect(await wait()).toBe(s);
       await endWait();
     }
+  });
+
+  it("stays open and doubles the wait when a probe fails after 10 minutes without a word from Nextflow", async () => {
+    await seed(3);
+    await openAndWait();
+    const probe = await launch("alpine");
+    await exit(probe.run_name, 1, 601);
+    expect(await breaker()).toMatchObject({ state: "open", wait_seconds: 3600, probe_run: null, failed_launches: 2 });
+    expect((await jobs()).map((j) => j.retry_count).sort()).toEqual([0, 0, 1]);
+    expect(await refusal()).toContain("next probe at");
+  });
+
+  it("stays closed when a probe that launched fails after 10 minutes", async () => {
+    await seed(3);
+    await openAndWait();
+    const probe = await launch("alpine");
+    await weblog(probe.run_name, "started");
+    await exit(probe.run_name, 1, 601);
+    expect(await breaker()).toMatchObject({ state: "closed", failed_launches: 0 });
   });
 
   it("doubles the wait only for the probe, not for runs claimed before it opened", async () => {

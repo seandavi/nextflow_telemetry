@@ -269,7 +269,9 @@ so a sample that breaks the launch still ends in dead letter.
 - **open**: `POST /dispatch/batch` answers 204 with the reason in `X-Claim-Refused`. After 30 minutes
   the next claim gets one sample as a probe, preferring a job with few failed launches over a high
   priority. Only one probe is in flight at a time. If it ends without launching, the wait doubles, up
-  to 4 hours. Any run that launches on the cluster closes the breaker.
+  to 4 hours. Any run that launches on the cluster closes the breaker, on the first sign of its launch:
+  `started`, a task event, `completed` or a wrapper exit of 0. A non-zero exit after 10 minutes with none
+  of these uses a retry but is no proof of a launch, so a probe that ends that way doubles the wait.
 - **held**: opened by an admin (`POST /admin/breakers/{cluster}/open`, optional `{"reason": …}`). No
   probes, and a launch doesn't close it; only `POST /admin/breakers/{cluster}/close` does.
 
