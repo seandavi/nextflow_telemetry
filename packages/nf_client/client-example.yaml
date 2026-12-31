@@ -25,6 +25,10 @@ event_url: "https://nf-telemetry-example.run.app/api"
 # URL that Nextflow sends weblog events to (-with-weblog).
 weblog_url: "https://nf-telemetry-example.run.app/telemetry"
 
+# Stable name of this cluster. The server stores it on every run this client claims,
+# so failures can be counted by cluster. Omit it and the cluster shows as unknown.
+cluster: "mycluster"
+
 # Nextflow -profile value passed to every run on this cluster.
 # Must match a profile defined in the pipeline's nextflow.config.
 profile: "myprofile"

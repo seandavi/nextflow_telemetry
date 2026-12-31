@@ -47,7 +47,8 @@ Path = base + `/api` + router-prefix + route.
 - `POST /close-run` — close a single run by name
 
 ### runs (`/api/runs`)
-- `GET  /` — list runs newest-first, each with derived `classification`
+- `GET  /` — list runs newest-first, each with derived `classification`,
+  and the `cluster` and `agent_id` that claimed it (null = the client didn't say)
 - `GET  /{run_name}` — full row + `task_status_counts` + log availability
 - `POST /{run_name}/event` — lifecycle events (clients use this, not you)
 

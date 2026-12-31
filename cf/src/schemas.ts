@@ -24,7 +24,8 @@ export const ClaimRequest = z.object({
   limit: z.number().int().min(1).max(500).default(50),
   workflow_id: z.union([z.string(), z.array(z.string())]).nullish().describe("Restrict the claim to these workflow ids"),
   workflow_version: z.string().nullish(),
-  agent_id: z.string().optional(),
+  cluster: z.string().nullish().describe("The client config's `cluster` name, stored on the run; omit if unknown"),
+  agent_id: z.string().nullish().describe("As in the daemon's heartbeat; stored on the run"),
   hostname: z.string().optional(),
 });
 
@@ -218,6 +219,8 @@ export const Run = z.looseObject({
   last_known_slurm_state: z.string().nullable(),
   slurm_reason: z.string().nullable(),
   nextflow_log_uploaded_at: isoNull,
+  cluster: z.string().nullable().describe("Cluster that claimed the run; null if the client didn't send one"),
+  agent_id: z.string().nullable().describe("Daemon that claimed the run; null if the client didn't send one"),
   classification: z.string().describe("ADR-0002: active | stalled | wrapper-failed | ended-no-log | completed | …"),
 });
 

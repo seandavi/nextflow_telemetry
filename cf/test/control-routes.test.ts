@@ -85,6 +85,32 @@ describe("dead letters", () => {
   });
 });
 
+describe("who claimed a run (#559)", () => {
+  const claimAs = async (body: Record<string, unknown>) => {
+    await seed();
+    const res = await post("/api/dispatch/batch", { limit: 1, ...body });
+    expect(res.status).toBe(200);
+    const { run_name } = (await res.json()) as any;
+    const listed = ((await (await get("/api/runs")).json()) as any).runs;
+    const detail = (await (await get(`/api/runs/${run_name}`)).json()) as any;
+    expect(listed).toMatchObject([{ run_name, cluster: detail.cluster, agent_id: detail.agent_id }]);
+    return { cluster: detail.cluster, agent_id: detail.agent_id };
+  };
+
+  it("is stored at claim and returned by /runs and /runs/:run", async () => {
+    expect(await claimAs({ cluster: "alpine", agent_id: "login07" })).toEqual({ cluster: "alpine", agent_id: "login07" });
+  });
+
+  it.each([
+    ["missing", {}],
+    ["null", { cluster: null, agent_id: null }],
+    ["blank", { cluster: " ", agent_id: "" }],
+    ["not text", { cluster: ["alpine"], agent_id: {} }],
+  ])("is null, and the claim still works, when %s", async (_, body) => {
+    expect(await claimAs(body)).toEqual({ cluster: null, agent_id: null });
+  });
+});
+
 describe("daemon heartbeats", () => {
   const beat = (body: Record<string, unknown> = {}) => put("/api/daemons/heartbeat", { agent_id: "d", hostname: "h", ...body });
   /** Age the daemon: started an hour ago, last seen `seen` ago. */
