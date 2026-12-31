@@ -64,6 +64,7 @@ not want to wait out.
 | `NF_TEL_CONFIG` | the client yaml the daemon runs with | `$NF_TEL_REPO/config/client-alpine.yaml` | `$NF_TEL_REPO/config/client-anvil.yaml` | `$NF_TEL_REPO/config/client-bridges2.yaml` |
 | `NF_TEL_REPO` | git checkout of this repo | `$NF_TEL_DAEMON/nextflow_telemetry` | `$NF_TEL_DAEMON/nextflow_telemetry` | `$NF_TEL_DAEMON/nextflow_telemetry` |
 | `NF_TEL_NXF_HOME` | `NXF_HOME` (assets, plugins) | `/projects/seda0001_amc/nf_home` | `$HOME/nxf_home` | `$HOME/nxf_home` |
+| (`submission.pipeline_mirror`) | optional bare copy of the pipeline, a client yaml setting rather than a variable; off everywhere today. Use `${NF_TEL_HOME}/pipelines` ([guide](hpc-deployment.md#launching-from-a-local-pipeline-copy)) | `$NF_TEL_HOME/pipelines` | `$NF_TEL_HOME/pipelines` | `$NF_TEL_HOME/pipelines` |
 | `NF_TEL_SCRATCH` | per-run launch dir root, ephemeral | `/scratch/alpine/seda0001_amc/nf_worker` | `/anvil/scratch/x-seandavi/cmgd_data` | `/ocean/projects/bio260102p/seandavi/scratch/cmgd_data` (not purged; counts toward quota) |
 | `NF_TEL_SIF_CACHE` | container image cache, ephemeral | `/scratch/alpine/seda0001_amc/apptainer_cache` | `/anvil/scratch/x-seandavi/singularity_cache` | `/ocean/projects/bio260102p/seandavi/scratch/singularity_cache` |
 | `NF_TEL_CREDS` | GCS service-account json (legacy `gcs` profile) | `$HOME/curatedmetagenomicdata-*.json` | same | same |

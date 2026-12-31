@@ -22,6 +22,7 @@ from jinja2 import Environment, FileSystemLoader, StrictUndefined
 
 from .config import ClientConfig
 from .models import DispatchBatchResponse, DispatchedJob
+from .pipeline_mirror import PipelineCopy
 
 
 def generate_run_name() -> str:
@@ -240,18 +241,22 @@ def build_submission_context(
     batch: DispatchBatchResponse,
     cfg: ClientConfig,
     sample_ids: list[str],
+    pipeline: PipelineCopy | None = None,
 ) -> dict[str, Any]:
     """Build the Jinja2 template context for a scheduler submission script.
 
     Identical for every scheduler mode — only how the rendered script gets
-    submitted (sbatch vs qsub) differs.
+    submitted (sbatch vs qsub) differs. With *pipeline*, the job launches from
+    that local copy instead of the registered URL (#565).
     """
     return {
         **cfg.submission.defaults,
         "run_name": batch.run_name,
         "sample_ids": ",".join(sample_ids),
-        "workflow_repository": batch.repository_url,
+        "workflow_repository": pipeline.url if pipeline else batch.repository_url,
         "workflow_revision": batch.revision,
+        # The commit the job's checkout must be at; "" when it clones from GitHub.
+        "pipeline_commit": pipeline.commit if pipeline else "",
         "profile": cfg.profile,
         "server_url": cfg.server_url,
         "event_url": cfg.event_url or cfg.server_url,
@@ -288,6 +293,7 @@ def submit_to_scheduler(
     batch: DispatchBatchResponse,
     cfg: ClientConfig,
     sample_ids: list[str],
+    pipeline: PipelineCopy | None = None,
 ) -> str:
     """Render the submission script for *mode* and dispatch it, returning the executor job id.
 
@@ -303,6 +309,6 @@ def submit_to_scheduler(
     if submitter is None:
         raise UnwiredSchedulerError(mode)
 
-    context = build_submission_context(batch, cfg, sample_ids)
+    context = build_submission_context(batch, cfg, sample_ids, pipeline)
     script = render_submission_script(template_path, context)
     return submitter(script, cfg)

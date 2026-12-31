@@ -64,6 +64,12 @@ submission:
   # the environment is clean (e.g. Anvil).
   slurm_export_none: false
 
+  # Optional, off by default: launch runs from a copy of the pipeline kept in this
+  # directory instead of cloning from GitHub (docs/hpc-deployment.md). Needs an absolute
+  # path that compute nodes can read and that is never purged, mode slurm, the shared
+  # submit_slurm.sh.j2 template, and registrations whose revision is a tag.
+  # pipeline_mirror: "${NF_TEL_HOME}/pipelines"
+
   # Variables injected into the submit script template. Keys below are what
   # submit_slurm.sh.j2 reads; account and qos are optional.
   defaults:

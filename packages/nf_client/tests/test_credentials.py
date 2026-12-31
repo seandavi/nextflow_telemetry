@@ -92,3 +92,13 @@ def test_unreachable_github_keeps_the_last_answer(home, github):
     assert "rejected" in check.problem("alpine")
     github.update(down=True, now=credentials.RECHECK_REJECTED_SECONDS)
     assert "rejected" in check.problem("alpine")
+
+
+def test_launches_from_the_pipeline_copy_need_no_github_token(home, github):
+    """#565: only R2 keys still count."""
+    (home / ".nf_tel.github").unlink()
+    check = credentials.CredentialCheck()
+    assert check.problem("alpine,r2", github=False) is None
+    (home / ".nf_tel.r2").unlink()
+    assert "R2_ACCOUNT_ID" in check.problem("alpine,r2", github=False)
+    assert github["tokens"] == []
