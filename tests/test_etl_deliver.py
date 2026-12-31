@@ -115,22 +115,82 @@ def test_gzipped_tsv_is_reproducible_and_counted_inside(tmp_path):
     assert row == ["b.tsv.gz", str(len(first)), _sha(first), "2", "3"]
 
 
-def test_low_features_flag_column_and_capped_caveat(monkeypatch):
-    def table(counts):  # sample -> number of non-zero features out of 4
-        return ["readset_id", *"wxyz"], [[k, *([1] * n + [0] * (4 - n))] for k, n in counts.items()]
-    tables = {"a.tsv.gz": table({"RS.1": 4, "RS.2": 4, "RS.3": 1, "RS.4": 1, "RS.5": 4}),
-              "a_relab.tsv.gz": table({"RS.1": 0, "RS.2": 0, "RS.3": 0}),  # skipped
-              "b.tsv.gz": table({"RS.1": 4, "RS.2": 1, "RS.3": 1, "RS.4": 1, "RS.5": 4,
-                                 "RS.6": 4, "RS.7": 4})}
-    mids, low = deliver.low_features(tables)
-    assert mids == {"a.tsv.gz": 4, "b.tsv.gz": 4}
-    assert low == {"RS.3": ["a.tsv.gz", "b.tsv.gz"], "RS.4": ["a.tsv.gz", "b.tsv.gz"],
-                   "RS.2": ["b.tsv.gz"]}
+def _counts(counts):
+    """A wide table from {sample: number of non-zero features out of 8}."""
+    return ["readset_id", *"stuvwxyz"], [[k, *([1] * n + [0] * (8 - n))] for k, n in counts.items()]
+
+
+def test_low_features_are_relative_to_the_samples_own_collection():
+    deep, shallow = {"RS.d1": 8, "RS.d2": 8, "RS.d3": 3}, {"RS.s1": 2, "RS.s2": 2, "RS.s3": 2}
+    colls = {**{k: ["DEEP"] for k in deep}, **{k: ["SHALLOW"] for k in shallow}}
+    flags = deliver.feature_flags({"a.tsv.gz": _counts(deep | shallow)}, colls)
+    assert flags.low == {"RS.d3": ["a.tsv.gz"]}  # the shallow study isn't flagged for its depth
+    assert flags.low_by_collection == {"a.tsv.gz": {"DEEP": (1, 8)}}
+    assert flags.empty == {}
+
+
+def test_sample_in_several_collections_is_low_when_low_in_any():
+    n = {"RS.1": 8, "RS.2": 8, "RS.x": 2, "RS.3": 2, "RS.4": 2}
+    colls = {"RS.1": ["A"], "RS.2": ["A"], "RS.x": ["A", "B"], "RS.3": ["B"], "RS.4": ["B"]}
+    for order in (["A", "B"], ["B", "A"]):
+        flags = deliver.feature_flags({"a.tsv.gz": _counts(n)}, {**colls, "RS.x": order})
+        assert flags.low == {"RS.x": ["a.tsv.gz"]}
+        assert flags.low_by_collection == {"a.tsv.gz": {"A": (1, 8)}}
+
+
+def test_empty_rows_are_flagged_apart_and_left_out_of_the_median():
+    # With the three empty rows the median would be 1, and RS.3 not low.
+    tables = {"a.tsv.gz": _counts({"RS.1": 8, "RS.2": 8, "RS.3": 2, "RS.4": 0, "RS.5": 0, "RS.6": 0}),
+              "a_relab.tsv.gz": _counts({"RS.1": 8, "RS.2": 8, "RS.3": 2, "RS.4": 0}),  # never low
+              "b.tsv.gz": _counts({"RS.1": 0, "RS.2": 0})}  # RS.3-6: no file, so no flag
+    flags = deliver.feature_flags(tables, {f"RS.{i}": ["S"] for i in range(1, 7)})
+    assert flags.low == {"RS.3": ["a.tsv.gz"]}
+    assert flags.low_by_collection == {"a.tsv.gz": {"S": (1, 8)}}
+    assert flags.empty == {"RS.4": ["a.tsv.gz", "a_relab.tsv.gz"], "RS.5": ["a.tsv.gz"],
+                           "RS.6": ["a.tsv.gz"], "RS.1": ["b.tsv.gz"], "RS.2": ["b.tsv.gz"]}
+
+
+def test_feature_flag_caveats(monkeypatch):
+    tables = {"a.tsv.gz": _counts({"RS.1": 8, "RS.2": 8, "RS.3": 1, "RS.4": 1, "RS.5": 8}),
+              "b.tsv.gz": _counts({"RS.1": 4, "RS.2": 1, "RS.3": 1, "RS.4": 1, "RS.5": 4,
+                                   "RS.6": 4, "RS.7": 4, "RS.8": 0})}
+    flags = deliver.feature_flags(tables, {f"RS.{i}": ["S1"] for i in range(1, 9)})
     monkeypatch.setattr(deliver, "LOW_FEATURE_LIST", 1)
-    text = " ".join(deliver.caveats(REG, {}, TODAY, mids, low))
-    assert "2 in `a.tsv.gz` (median 4); 3 in `b.tsv.gz` (median 4)" in text
+    text = " ".join(deliver.caveats(REG, {}, TODAY, flags))
+    assert "`a.tsv.gz`: 2 in S1 (median 8); `b.tsv.gz`: 3 in S1 (median 4)" in text
     assert "RS.3 (`a.tsv.gz`, `b.tsv.gz`) and 1 more" in text
     assert "RS.2" not in text and "RS.4" not in text  # in samples.tsv.gz only
+    assert "**Empty tables:** samples whose row is present but all zero: 1 in `b.tsv.gz`" in text
+    none = " ".join(deliver.caveats(REG, {}, TODAY, deliver.FeatureFlags({}, {}, {})))
+    assert "Few features" not in none and "Empty tables" not in none
+
+
+def test_build_writes_both_flags_per_collection(tmp_path, monkeypatch):
+    """S2 is shallow next to S1, RS.4 has an empty profile and RS.5 has none."""
+    clades = {"RS.1": 6, "RS.2": 6, "RS.3": 2, "RS.4": 0, "RS.6": 2, "RS.7": 2}
+
+    def fetch(prefix, sub):
+        key = prefix.rsplit("/", 1)[1]
+        if sub == "manifest.json":
+            return _manifest(key, "c1")
+        if sub.endswith("marker_rel_ab_w_read_stats.tsv.gz") and key in clades:
+            return gzip.compress(b"#mpa_vJan26\n" + b"".join(
+                b"k__%d\t2\t10.0\t-\t8\n" % i for i in range(clades[key])))
+        return None
+
+    monkeypatch.setattr(source, "locate", lambda w, v, k: f"r2:x/{k}")
+    monkeypatch.setattr(source, "fetch", fetch)
+    monkeypatch.setattr(deliver, "metadata", lambda samples, olm: deliver.Metadata())
+    items = [_item(f"RS.{i}", "completed", "S1" if i < 6 else "S2") for i in range(1, 8)]
+    d = deliver.build(REG, items, ["S1", "S2"], "t", tmp_path, today=TODAY)
+    mpa = "metaphlan_mpa4.2.6_vJan26.tsv.gz"
+    samples = csv.DictReader(deliver.read_text(d / "samples.tsv.gz"), delimiter="\t")
+    assert {s["readset_id"]: (s["qc_low_feature_tables"], s["qc_empty_tables"]) for s in samples
+            if s["qc_low_feature_tables"] or s["qc_empty_tables"]} == {
+        "RS.3": (mpa, ""), "RS.4": ("", mpa)}
+    text = (d / "README.md").read_text()
+    assert f"`{mpa}`: 1 in S1 (median 6)" in text and f"all zero: 1 in `{mpa}`" in text
+    assert "| empty-tables flag | 1 samples" in text and "- `qc_empty_tables`:" in text
 
 
 # Real-shaped BAQLaVa v1.2.0-devel output (cmgd_humann4a2/2.4.2, trimmed): the sample
@@ -263,6 +323,33 @@ def _build4(tmp_path, monkeypatch):
 
 def _tsv(path):
     return list(csv.reader(deliver.read_text(path), delimiter="\t"))
+
+
+def test_build_flags_an_empty_pathway_table_without_its_counterpart(tmp_path, monkeypatch):
+    """The raw and relab pathway tables are separate files: a sample can have either alone."""
+    zero = gzip.compress(b"# Pathway\tout_Abundance\nPWY-1\t0\n")
+    have = {("RS.relab", f"{H4}out_4_pathabundance_relab_unstratified.tsv.gz"),
+            ("RS.raw", f"{H4}out_4_pathabundance.tsv.gz")}
+
+    def fetch(prefix, sub):
+        key = prefix.rsplit("/", 1)[1]
+        if sub == "manifest.json":
+            return _manifest4(key, "2.4.2", "c1")
+        return zero if (key, sub) in have else None
+
+    monkeypatch.setattr(source, "locate", lambda w, v, k: f"r2:x/{k}")
+    monkeypatch.setattr(source, "fetch", fetch)
+    monkeypatch.setattr(deliver, "metadata", lambda samples, olm: deliver.Metadata())
+    monkeypatch.setattr(deliver, "digest", lambda image: None)
+    items = [_item(k, "completed", "S1") for k in ("RS.relab", "RS.raw")]
+    d = deliver.build(REG4, items, ["S1"], "t", tmp_path, today=TODAY)
+    samples = csv.DictReader(deliver.read_text(d / "samples.tsv.gz"), delimiter="\t")
+    assert {s["readset_id"]: s["qc_empty_tables"] for s in samples} == {
+        "RS.relab": "humann4_pathabundance_relab.tsv.gz", "RS.raw": "humann4_pathabundance.tsv.gz"}
+    text = (d / "README.md").read_text()
+    assert ("all zero: 1 in `humann4_pathabundance.tsv.gz`; "
+            "1 in `humann4_pathabundance_relab.tsv.gz`") in text
+    assert "is empty for them too" not in text
 
 
 def test_build_humann4a2_pilot(tmp_path, monkeypatch):
