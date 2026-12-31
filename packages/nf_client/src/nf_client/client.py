@@ -7,6 +7,7 @@ scheduler state — those decisions belong to the caller.
 from __future__ import annotations
 
 import json
+import socket
 from pathlib import Path
 
 import httpx
@@ -15,6 +16,11 @@ from .config import ClientConfig
 from .models import DispatchBatchResponse, SubmittedRequest
 
 SUBMISSION_TIMEOUT_S = 600
+
+
+def agent_id() -> str:
+    """This daemon's id, in heartbeats and claims: the login node's hostname, which can change."""
+    return socket.gethostname()
 
 
 class JobClient:
@@ -68,7 +74,9 @@ class JobClient:
         Workflow details (repository, revision, profile) are in the response.
         """
         batch_size = limit or self._config.dispatch.batch_size
-        payload: dict = {"limit": batch_size}
+        payload: dict = {"limit": batch_size, "agent_id": agent_id()}
+        if self._config.cluster:
+            payload["cluster"] = self._config.cluster
         if self._config.dispatch.workflow_id:
             payload["workflow_id"] = self._config.dispatch.workflow_id  # list[str]
         if self._config.dispatch.workflow_version:

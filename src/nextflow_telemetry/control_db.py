@@ -150,6 +150,9 @@ runs_tbl = Table(
     Column("claim_expires_at", DateTime(timezone=True), nullable=True),
     Column("submit_deadline", DateTime(timezone=True), nullable=True),
     Column("liveness_deadline", DateTime(timezone=True), nullable=True),
+    # Who claimed the run (#559), written by the Worker; null when the client didn't say.
+    Column("cluster", String, nullable=True),
+    Column("agent_id", String, nullable=True),
     CheckConstraint(
         "status in ('claimed','submitted','running','completed','failed','expired')",
         name="ck_runs_status",

@@ -172,6 +172,9 @@ class Run(Loose):
     last_known_slurm_state: str | None
     slurm_reason: str | None
     nextflow_log_uploaded_at: Iso | None
+    # Set by the Worker only: the Python service is retired by #380.
+    cluster: str | None = None
+    agent_id: str | None = None
     classification: str
 
 

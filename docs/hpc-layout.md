@@ -113,8 +113,8 @@ Anvil project space is per allocation (`/anvil/projects/x-<account>`), so
 ## Adding a cluster (e.g. PSC Bridges-2)
 
 Add `config/nf_tel.env.<cluster>` with every variable above and
-`config/client-<cluster>.yaml` with that cluster's partition, qos and
-resources. No template or code changes are needed when the cluster runs SLURM.
+`config/client-<cluster>.yaml` with that cluster's name (`cluster`, stored on every
+run it claims), partition, qos and resources. No template or code changes are needed when the cluster runs SLURM.
 Decide `slurm_export_none` by testing whether login-node modules leak into jobs,
 and check `sbatch --test-only` with the rendered script before starting the daemon.
 

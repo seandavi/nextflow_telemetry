@@ -6,6 +6,7 @@ event_url: "https://nf-telemetry.seandavi.workers.dev/api"
 weblog_url: "https://nf-telemetry.seandavi.workers.dev/telemetry"
 token: "${NF_OPERATOR_TOKEN}"
 
+cluster: "fasrc"   # stored on every run claimed here (#559); keep it stable
 profile: "fasrc,r2"   # pipeline >= 2.3.4 carries conf/profiles/fasrc.config; R2 output (ADR 0008)
 continuous: true
 

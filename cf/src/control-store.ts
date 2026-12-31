@@ -52,7 +52,7 @@ const RUN_STALE_MS = 15 * 60_000;
 const RUN_COLUMNS = `run_name, run_id, workflow_id, workflow_version, workflow_pk, revision,
   status, executor_job_id, claimed_at, submitted_at, started_at, completed_at,
   last_heartbeat_at, wait_seconds, wrapper_exit_code, last_known_slurm_state, slurm_reason,
-  nextflow_log_uploaded_at`;
+  nextflow_log_uploaded_at, cluster, agent_id`;
 
 const COLLECTIONS_OF = (x: string) =>
   `coalesce((select array_agg(cs.collection_id order by cs.collection_id) from collection_samples cs where cs.sample_id = ${x}), '{}')`;
@@ -663,9 +663,15 @@ export class ControlStore {
   /**
    * Claim up to `limit` pending jobs of ONE workflow version and mint a run. The version comes
    * from the pending job with the highest priority, then the oldest created_at, then the
-   * lowest id, across the requested workflows (#373 departure 3).
+   * lowest id, across the requested workflows (#373 departure 3). `claimant` is stored on the
+   * run (#559); daemons older than that send neither field.
    */
-  async claimBatch(limit: number, workflowIds: string[] | null, workflowVersion: string | null) {
+  async claimBatch(
+    limit: number,
+    workflowIds: string[] | null,
+    workflowVersion: string | null,
+    claimant: { cluster: string | null; agent_id: string | null },
+  ) {
     return tx(this.db, async () => {
       const pick = await this.first(
         `select j.workflow_pk from jobs j join workflows w on w.id = j.workflow_pk
@@ -688,9 +694,9 @@ export class ControlStore {
 
       const runName = "r" + uuidv7();
       await this.db.query(
-        `insert into runs (run_name, workflow_id, workflow_version, workflow_pk, revision, status, claimed_at, claim_expires_at)
-         values ($1, $2, $3, $4, $5, 'claimed', now(), now() + make_interval(secs => $6::float8))`,
-        [runName, wf.workflow_id, wf.version, workflowPk, wf.revision, this.policy.claimTtlSeconds],
+        `insert into runs (run_name, workflow_id, workflow_version, workflow_pk, revision, status, claimed_at, claim_expires_at, cluster, agent_id)
+         values ($1, $2, $3, $4, $5, 'claimed', now(), now() + make_interval(secs => $6::float8), $7, $8)`,
+        [runName, wf.workflow_id, wf.version, workflowPk, wf.revision, this.policy.claimTtlSeconds, claimant.cluster, claimant.agent_id],
       );
       await this.db.query(`update jobs set status = 'claimed', run_name = $1 where id = any($2::int[])`, [
         runName,
