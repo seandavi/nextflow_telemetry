@@ -217,6 +217,29 @@ export interface ProcessTimelineResponse {
   rows: TimelineRow[]
 }
 
+export interface CompletionTimelineRow {
+  bucket_start: string
+  completed: number
+  cumulative_completed: number
+  remaining: number
+}
+
+export interface CompletionTimelineResponse {
+  generated_at_utc: string
+  bucket: 'day'
+  window_days: number
+  total: number
+  completed: number
+  failed: number
+  pending: number
+  in_flight: number
+  completed_last_24h: number
+  completed_prior_24h: number
+  completed_last_7d: number
+  oldest_pending_at: string | null
+  rows: CompletionTimelineRow[]
+}
+
 export interface RunningProcessRow {
   process: string
   running: number
@@ -418,6 +441,7 @@ export interface DaemonAgentResponse {
   max_concurrent_runs: number | null
   active_runs: number
   status: 'idle' | 'running'
+  blocked_reason?: string | null
   last_seen_at: string
   started_at: string
   is_active: boolean

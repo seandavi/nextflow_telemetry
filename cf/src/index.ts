@@ -19,7 +19,7 @@ import {
   AccessionError, BULK_MAX_BYTES, BulkParseError, BulkTooLarge, EnaError,
   classifySource, dropNonMetagenomic, estimate, fetchEnaRuns, groupSamples, libraryComposition, parseBulkNdjson,
 } from "./registration-input";
-import { connect } from "./db";
+import { connect, pgText } from "./db";
 import { ProcessMetrics, QueryParamError, historyFilter, intParam, strParam } from "./process-metrics";
 import { RunDO } from "./run-do";
 import { SinkDO } from "./sink-do";
@@ -84,7 +84,11 @@ api.post("/dispatch/batch", describeRoute({ summary: "Claim a batch of pending j
   const workflowIds = body.workflow_id == null ? null : ([] as string[]).concat(body.workflow_id)
     .flatMap((x) => String(x).split(",")).map((x) => x.trim()).filter(Boolean);
 
-  const batch = await (await store(c)).claimBatch(limit, workflowIds?.length ? workflowIds : null, body.workflow_version || null);
+  const batch = await (await store(c)).claimBatch(limit, workflowIds?.length ? workflowIds : null, body.workflow_version || null, {
+    // Blank or malformed is unknown, never a refused claim (#559).
+    cluster: pgText(body.cluster)?.trim() || null,
+    agent_id: pgText(body.agent_id)?.trim() || null,
+  });
   if (!batch) return c.body(null, 204);
   return c.json(batch);
 });
@@ -557,6 +561,16 @@ function bad(message: string): never {
 }
 
 // ====================================================================
+// jobs
+// ====================================================================
+
+api.get("/jobs/completion-timeline", describeRoute({ summary: "Jobs completed and jobs left per UTC day, active workflow versions only (?window_days=30, 1–365)", tags: ["jobs"], responses: { "200": { description: "OK", content: { "application/json": { schema: resolver(S.CompletionTimeline) } } }, "422": { description: "bucket is not 'day'" } } }), async (c) => {
+  if ((c.req.query("bucket") || "day") !== "day") return c.json({ detail: "bucket must be 'day'" }, 422);
+  const windowDays = clamp(num(c.req.query("window_days") || undefined, 30), 1, 365);
+  return c.json(await (await store(c)).completionTimeline(windowDays));
+});
+
+// ====================================================================
 // submissions
 // ====================================================================
 
@@ -674,6 +688,20 @@ api.post("/admin/requeue-dead-letter", describeRoute({ summary: "Return dead-let
   const parsed = S.RequeueDeadLetterRequest.safeParse(body);
   if (!parsed.success) return badFilters();
   return c.json({ requeued: await (await store(c)).requeueDeadLetter(parsed.data) });
+});
+
+api.post("/admin/rerun-completed", describeRoute({
+  summary: "Return completed jobs to pending, to run them again on the current revision",
+  tags: ["admin"],
+  requestBody: { content: { "application/json": { schema: resolver(S.RerunCompletedRequest) } } },
+  responses: {
+    "200": { description: "The job ids returned to pending; jobs that weren't completed are left alone", content: { "application/json": { schema: resolver(S.RerunCompleted) } } },
+    "422": { description: "job_ids is missing, empty or malformed" },
+  },
+}), async (c) => {
+  const parsed = S.RerunCompletedRequest.safeParse(await json(c));
+  if (!parsed.success) return c.json({ detail: "job_ids (non-empty list of integers) is required" }, 422);
+  return c.json({ requeued: await (await store(c)).rerunCompleted(parsed.data.job_ids) });
 });
 
 api.post("/admin/archive-retired", describeRoute({ summary: "Archive retired versions' jobs to R2 now instead of at the daily 06:00 UTC cron (?workflow_pk=)", tags: ["admin"], responses: { "200": { description: "OK" }, "422": { description: "workflow_pk is not an integer" } } }), async (c) => {

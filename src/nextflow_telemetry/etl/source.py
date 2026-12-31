@@ -66,6 +66,12 @@ def locate(workflow_id: str, version: str, sample_key: str) -> str | None:
     return None
 
 
+def unpublish(prefix: str) -> None:
+    """Delete a sample's MARK_COMPLETE, so its files don't count as published until a
+    rerun writes it again. The other files stay and are overwritten."""
+    _rclone("deletefile", f"{prefix}/MARK_COMPLETE")
+
+
 def fetch(prefix: str, subpath: str) -> bytes | None:
     """Fetch one object's bytes; None if it's absent (or empty). Raises StorageError
     if it couldn't be read."""

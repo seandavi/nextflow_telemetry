@@ -67,8 +67,8 @@ FIRST_FIELDS = ("study_condition", "disease", "age", "age_years", "age_category"
 QC_COLUMNS = ("reads_raw", "reads_decontaminated", "reads_surviving_fraction",
               "pipeline_version", "git_commit")
 SAMPLE_COLUMNS = ("readset_id", "run_accessions", "collection", *QC_COLUMNS,
-                  "qc_low_feature_tables", "git_revision", "run_name", "run_started",
-                  "completed_at", "run_url", "raw_url", "genefamilies_url")
+                  "qc_low_feature_tables", "qc_empty_tables", "git_revision", "run_name",
+                  "run_started", "completed_at", "run_url", "raw_url", "genefamilies_url")
 LOW_FEATURE_LIST = 20  # samples the low-feature caveat names; all are in samples.tsv.gz
 # Olm's Microbiome Repo per-sample fields (CC-BY-4.0), for samples with no cMD curation.
 OLM_FIELDS = ("health_condition", "health_condition_detail", "age_category",
@@ -237,29 +237,53 @@ def table_notes(header: Sequence[str], rows: Sequence[Sequence]) -> str:
     return " ".join(notes)
 
 
-def low_features(tables: dict[str, tuple[list[str], list[list]]]
-                 ) -> tuple[dict[str, float], dict[str, list[str]]]:
-    """Per table (relab tables skipped: same non-zero features as the raw one) the
-    median sample's non-zero column count; per sample the tables where it reports
-    fewer than half that (samples.tsv's ``qc_low_feature_tables``)."""
-    mids: dict[str, float] = {}
+@dataclass(frozen=True)
+class FeatureFlags:
+    """samples.tsv's per-sample table flags (``feature_flags``)."""
+    low: dict[str, list[str]]  # sample -> tables: ``qc_low_feature_tables``
+    empty: dict[str, list[str]]  # sample -> tables: ``qc_empty_tables``
+    # table -> collection -> (low samples, the collection's median); only where some are low
+    low_by_collection: dict[str, dict[str, tuple[int, float]]]
+
+
+def feature_flags(tables: dict[str, tuple[list[str], list[list]]],
+                  collections: dict[str, list[str]]) -> FeatureFlags:
+    """Per sample, the tables where its row is empty (all zero) and those where it
+    reports fewer than half the non-zero columns of the median sample of its own
+    collection (``collections``: sample -> its collections); a sample in several is
+    low when it is low in any. Empty rows count neither as low nor towards a median.
+    Relab tables are checked for empty rows (the pathway one is a file of its own) but
+    not for low ones: same non-zero features as the raw one. A sample with no row in a
+    table had no output file, and gets neither flag for it."""
     low: dict[str, list[str]] = defaultdict(list)
+    empty: dict[str, list[str]] = defaultdict(list)
+    by: dict[str, dict[str, tuple[int, float]]] = defaultdict(dict)
     for f, (_, rows) in tables.items():
+        counts: dict[str, dict[str, int]] = defaultdict(dict)  # collection -> sample -> n
+        for r in rows:
+            if n := sum(1 for v in r[1:] if v):
+                for c in collections[r[0]]:
+                    counts[c][r[0]] = n
+            else:
+                empty[r[0]].append(f)
         if "_relab" in f:
             continue
-        n = {r[0]: sum(1 for v in r[1:] if v) for r in rows}
-        mids[f] = mid = median(n.values()) if n else 0
-        for k, v in n.items():
-            if v < 0.5 * mid:
-                low[k].append(f)
-    return mids, dict(low)
+        flagged: set[str] = set()
+        for c, ns in sorted(counts.items()):
+            mid = median(ns.values())
+            if few := {k for k, n in ns.items() if n < 0.5 * mid}:
+                by[f][c] = (len(few), mid)
+                flagged |= few
+        for k in flagged:
+            low[k].append(f)
+    return FeatureFlags(dict(low), dict(empty), dict(by))
 
 
 def caveats(reg: Registration, vers: dict[str, Counter], expires: date,
-            mids: dict[str, float], low: dict[str, list[str]]) -> list[str]:
+            flags: FeatureFlags) -> list[str]:
     """Generated caveats (pre-release tools, mixed versions, samples with few
-    features: ``low_features``), then the registration's hand-written CAVEATS and
-    the expiry."""
+    features or empty tables: ``feature_flags``), then the registration's hand-written
+    CAVEATS and the expiry."""
     out = []
     pre = sorted(f"{t} {v}" for t, c in vers.items() if t not in NOT_TOOLS
                  and not t.endswith("_image") for v in c if PRERELEASE.search(v))
@@ -269,20 +293,30 @@ def caveats(reg: Registration, vers: dict[str, Counter], expires: date,
     mixed = sorted(t for t, c in vers.items() if len(c) > 1)
     if mixed:
         out.append(f"**Mixed versions:** {', '.join(f'{t} {methods.joined(vers[t])}' for t in mixed)}.")
-    if low:
-        per = Counter(f for fs in low.values() for f in fs)
+    if low := flags.low:
         multi = sorted(k for k, fs in low.items() if len(fs) > 1)
         named = ", ".join(f"{k} ({', '.join(f'`{f}`' for f in low[k])})"
                           for k in multi[:LOW_FEATURE_LIST])
         more = f" and {len(multi) - LOW_FEATURE_LIST} more" if len(multi) > LOW_FEATURE_LIST else ""
         out.append(
-            "**Few features:** samples reporting fewer than half the median sample's non-zero "
-            "columns: " + "; ".join(f"{per[f]} in `{f}` (median {mids[f]:g})" for f in mids
-                                    if per[f]) +
+            "**Few features:** samples reporting fewer than half the non-zero columns of the "
+            "median sample in their own collection: "
+            + "; ".join(f"`{f}`: " + ", ".join(f"{n} in {c} (median {mid:g})"
+                                              for c, (n, mid) in by.items())
+                        for f, by in flags.low_by_collection.items()) +
             ". Usually shallow or low-diversity samples rather than failures; each sample's "
             "flagged tables are in `samples.tsv.gz` (`qc_low_feature_tables`). "
             + (f"Flagged in two or more tables: {named}{more}; check these before analysis."
                if multi else "No sample is flagged in more than one table."))
+    if flags.empty:
+        per = Counter(f for fs in flags.empty.values() for f in fs)
+        out.append(
+            "**Empty tables:** samples whose row is present but all zero: "
+            + "; ".join(f"{n} in `{f}`" for f, n in per.items()) +
+            ". The sample's output file exists but reports nothing above zero (a sample "
+            "without the file has no row at all). Their tables are in `samples.tsv.gz` "
+            "(`qc_empty_tables`); they are left out of the few-features medians and not "
+            "counted as low.")
     out += CAVEATS.get((reg.workflow_id, reg.version), [])
     out.append(f"**Not a release.** No DOI; expires on {expires}. For a permanent record cite a "
                "curatedMetagenomicData release once one covers these samples.")
@@ -336,7 +370,8 @@ def sample_summary(samples: Sequence[dict], cov: list[dict]) -> list[list[str]]:
     doesn't grow with the sample count (Markdown cells)."""
     reads = [float(s["reads_decontaminated"]) for s in samples if s.get("reads_decontaminated")]
     revs = Counter(str(s.get("pipeline_version") or "unknown") for s in samples)
-    flagged = sum(1 for s in samples if s.get("qc_low_feature_tables"))
+    low, empty = (sum(1 for s in samples if s.get(c))
+                  for c in ("qc_low_feature_tables", "qc_empty_tables"))
     return [
         ["samples", f"{len(samples)} delivered, one row each in `samples.tsv.gz`"],
         ["per collection (delivered / completed / registered)",
@@ -346,7 +381,8 @@ def sample_summary(samples: Sequence[dict], cov: list[dict]) -> list[list[str]]:
          f"median {median(reads) / 1e6:.1f} million (range {min(reads) / 1e6:.1f}–"
          f"{max(reads) / 1e6:.1f} million)" if reads else "not recorded"],
         ["pipeline version", methods.joined(revs) if revs else "–"],
-        ["few-features flag", f"{flagged} samples (`qc_low_feature_tables`; see Caveats)"],
+        ["few-features flag", f"{low} samples (`qc_low_feature_tables`; see Caveats)"],
+        ["empty-tables flag", f"{empty} samples (`qc_empty_tables`; see Caveats)"],
     ]
 
 
@@ -435,7 +471,11 @@ per sample (`readset_id`), one column per feature.
 - `reads_raw`, `reads_decontaminated`, `reads_surviving_fraction`: reads before and
   after host decontamination, and their ratio.
 - `qc_low_feature_tables`: comma-separated tables in which the sample reports fewer than
-  half the median sample's non-zero columns; empty when none.
+  half the non-zero columns of the median sample in its own collection (in any of them,
+  if it belongs to several); blank when none. `_relab` tables aren't checked for this.
+- `qc_empty_tables`: comma-separated tables in which the sample's row is present but all
+  zero; blank when none. These rows are left out of the medians and aren't repeated in
+  `qc_low_feature_tables`. A sample missing from a table had no output file and isn't listed.
 - `pipeline_version`, `git_commit`, `git_revision`: the pipeline that produced the sample.
 - `run_name`, `run_started`, `completed_at`, `run_url`: the Nextflow run, when it started,
   when the job completed, and its page on the dashboard.
@@ -719,7 +759,7 @@ def build(reg: Registration, items: list[dict], collections: Sequence[str], name
     olm_fields = [c for f in OLM_FIELDS for c in (f"olm_{f}", f"olm_{f}__confidence",
                                                   f"olm_{f}__route")
                   if any(c in m for m in meta.olm.values())]
-    mids, low = low_features(tables)
+    flags = feature_flags(tables, in_scope)
     samples, qc_rows, manifests = [], [], []
     for k, (i, (raw, _, prefix)) in sorted(got.items(), key=lambda kv: (in_scope[kv[0]], kv[0])):
         manifest = json.loads(raw)
@@ -729,7 +769,8 @@ def build(reg: Registration, items: list[dict], collections: Sequence[str], name
         samples.append({"readset_id": k, "run_accessions": i.get("ncbi_accession"),
                         "collection": ";".join(in_scope[k]),
                         **{c: qc.get(c) for c in QC_COLUMNS},
-                        "qc_low_feature_tables": ",".join(low.get(k, ())),
+                        "qc_low_feature_tables": ",".join(flags.low.get(k, ())),
+                        "qc_empty_tables": ",".join(flags.empty.get(k, ())),
                         **_links(reg, i, prefix, manifest),
                         **{f: ";".join(sorted(meta.cmd.get(k, {}).get(f, ()))) for f in fields},
                         **{f: meta.olm.get(k, {}).get(f) for f in olm_fields}})
@@ -739,7 +780,7 @@ def build(reg: Registration, items: list[dict], collections: Sequence[str], name
     write_tsv(d / "coverage.tsv.gz", list(cov[0]), [list(c.values()) for c in cov])
     profile_files = list(files)
     files += [("samples.tsv.gz", "One row per delivered sample: runs, collection, read counts, "
-                                 "few-features QC flag, pipeline revision, run and cmgd-raw "
+                                 "few-features and empty-table QC flags, pipeline revision, run and cmgd-raw "
                                  "links, curated sample metadata."),
               ("coverage.tsv.gz", "Per collection: how many samples are registered, completed, "
                                   "delivered, dead-lettered, pending and running."),
@@ -753,7 +794,7 @@ def build(reg: Registration, items: list[dict], collections: Sequence[str], name
               (f"{name}-{today}.tar.gz", "Everything above in one archive.")]
     vers = versions(manifests)
     dbs = DATABASES.get((reg.workflow_id, reg.version)) or {}
-    notes = caveats(reg, vers, expires, mids, low)
+    notes = caveats(reg, vers, expires, flags)
     paragraphs = methods.prose(manifests, vers, dbs, qc_rows)
     conts = containers(reg, manifests, today)
     (d / "README.md").write_text(readme(name, today, reg, cov, vers, files, meta, notes, samples))

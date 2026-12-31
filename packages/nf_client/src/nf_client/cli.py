@@ -45,8 +45,14 @@ _NF_CLIENT_VERSION = _client_version()
 # the new daemon 3 s after killing the old one, so don't outlive that.
 _STOP_SECONDS = 3
 
-from .client import JobClient
-from .config import ClientConfig
+# A hung squeue must not block the daemon (#557).
+_SQUEUE_TIMEOUT_SECONDS = 30
+
+from .client import JobClient, agent_id
+from .config import SHARED_SLURM_TEMPLATE, ClientConfig
+from .credentials import CredentialCheck
+from .pipeline_mirror import Backoff, MirrorError, PipelineCopy, prepare
+from .models import DispatchBatchResponse
 from .srr import derive_sample_id
 from .submission import (
     TemplatePathMissingError,
@@ -63,19 +69,34 @@ app = typer.Typer(help="nf-client: claim and submit Nextflow telemetry jobs")
 _RUN_NAME_RE = re.compile(r'^r[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$', re.I)
 
 
-def _count_active_slurm_jobs() -> int:
-    """Count running/pending nf-client wrapper jobs.
+def _count_active_slurm_jobs() -> int | None:
+    """Count running/pending nf-client wrapper jobs; None when squeue can't say (#557).
 
     Wrapper jobs are named with the UUID run_name assigned by the server.
     Child task jobs spawned by Nextflow use a different format (e.g. 'nf-<process>'),
     so UUID matching reliably isolates only the master wrapper jobs.
     """
-    result = subprocess.run(
-        ["squeue", "--me", "--noheader", "--format=%j"],
-        capture_output=True,
-        text=True,
-    )
+    try:
+        result = subprocess.run(
+            ["squeue", "--me", "--noheader", "--format=%j"],
+            capture_output=True,
+            text=True,
+            timeout=_SQUEUE_TIMEOUT_SECONDS,
+        )
+    except (OSError, subprocess.TimeoutExpired) as e:
+        typer.echo(f"  WARN: squeue failed: {e}", err=True)
+        return None
+    if result.returncode != 0:
+        typer.echo(f"  WARN: squeue exited {result.returncode}: {result.stderr.strip()}", err=True)
+        return None
     return len([l for l in result.stdout.splitlines() if _RUN_NAME_RE.match(l.strip())])
+
+
+def _pipeline_copy(cfg: ClientConfig, batch: DispatchBatchResponse) -> PipelineCopy | None:
+    """The local copy to launch *batch* from, or None when jobs clone from GitHub (#565)."""
+    root = cfg.submission.pipeline_mirror
+    return prepare(root, batch.repository_url, batch.revision) if root else None
+
 
 config_option = typer.Option(..., "--config", "-c", help="Path to client YAML config")
 dry_run_option = typer.Option(False, "--dry-run", help="Print what would be submitted without executing")
@@ -203,7 +224,11 @@ def submit(
 
         elif mode in ("slurm", "pbs", "lsf"):
             try:
-                executor_job_id = submit_to_scheduler(mode, batch, cfg, sample_ids)
+                pipeline = _pipeline_copy(cfg, batch)
+                executor_job_id = submit_to_scheduler(mode, batch, cfg, sample_ids, pipeline)
+            except MirrorError as e:
+                typer.echo(f"ERROR: not submitted (will requeue via TTL): {e}", err=True)
+                raise typer.Exit(1)
             except TemplatePathMissingError:
                 typer.echo(f"ERROR: submission.template_path required for mode={mode}", err=True)
                 raise typer.Exit(1)
@@ -253,9 +278,9 @@ def daemon(
         async with JobClient(cfg) as client:
             await client.report_submitted(run_name=run_name, sample_ids=sample_ids, executor_job_id=job_id)
 
-    async def _heartbeat(cfg: ClientConfig, agent_id: str, active_runs: int, status: str) -> None:
+    async def _heartbeat(cfg: ClientConfig, active_runs: int, status: str, blocked_reason: str | None) -> None:
         payload = {
-            "agent_id": agent_id,
+            "agent_id": agent_id(),
             "hostname": socket.gethostname(),
             "workflow_id": ",".join(cfg.dispatch.workflow_id) if cfg.dispatch.workflow_id else None,
             "profile": cfg.profile,
@@ -266,6 +291,7 @@ def daemon(
             "max_concurrent_runs": cfg.submission.max_concurrent_runs,
             "active_runs": active_runs,
             "status": status,
+            "blocked_reason": blocked_reason,
         }
         async with JobClient(cfg) as client:
             await client.post_heartbeat(payload)
@@ -274,15 +300,21 @@ def daemon(
     run_number = 0
     active = 0
 
-    hostname = socket.gethostname()
-    agent_id = hostname
+    credentials = CredentialCheck()
+    mirror_backoff = Backoff()
 
-    def _safe_heartbeat(cfg: ClientConfig, active: int, status: str) -> None:
+    def _safe_heartbeat(cfg: ClientConfig, active: int, status: str, blocked_reason: str | None = None) -> None:
         """Heartbeat is observability only — never let it crash or stall the loop."""
         try:
-            asyncio.run(_heartbeat(cfg, agent_id, active, status))
+            asyncio.run(_heartbeat(cfg, active, status, blocked_reason))
         except Exception as e:
             typer.echo(f"  WARN: heartbeat failed (API unreachable?): {e}", err=True)
+
+    def _blocked(reason: str) -> None:
+        """Claim nothing this cycle and tell the server why (#556, #557)."""
+        typer.echo(f"  BLOCKED: {reason} — claiming nothing, retrying in {poll_interval}s", err=True)
+        _safe_heartbeat(cfg, active, "running" if active > 0 else "idle", reason)
+        time.sleep(poll_interval)
 
     def _stop(signum: int, _frame: object) -> None:
         """Report "stopped", so a quick restart gets a new started_at (#209), then die of *signum*.
@@ -330,7 +362,13 @@ def daemon(
         # For SLURM mode, check concurrency before fetching so we don't grab
         # jobs and then stall while holding a claim.
         if mode == "slurm" and max_concurrent is not None:
-            active = _count_active_slurm_jobs()
+            counted = _count_active_slurm_jobs()
+            if counted is None:
+                # `active` stays the last known count: the server stores a missing one
+                # as 0, which deploy_clients.sh reads as safe to restart.
+                _blocked("squeue failed, so the number of active SLURM jobs is unknown")
+                continue
+            active = counted
             if active >= max_concurrent:
                 typer.echo(f"  {active} SLURM jobs active (limit {max_concurrent}) — waiting {poll_interval}s")
                 _safe_heartbeat(cfg, active, "running")
@@ -338,6 +376,23 @@ def daemon(
                 continue
         else:
             active = 0
+
+        # Only the shared SLURM template needs these; a site's own may not.
+        template = cfg.submission.template_path
+        if mode == "slurm" and template is not None and template.name == SHARED_SLURM_TEMPLATE:
+            problem = credentials.problem(
+                cfg.profile, inherits_env=not cfg.submission.slurm_export_none,
+                github=cfg.submission.pipeline_mirror is None,
+            )
+            if problem:
+                _blocked(problem)
+                continue
+
+        if cfg.submission.pipeline_mirror is not None:
+            problem = mirror_backoff.reason()
+            if problem:
+                _blocked(problem)
+                continue
 
         _safe_heartbeat(cfg, active, "running" if active > 0 else "idle")
 
@@ -381,7 +436,17 @@ def daemon(
 
         elif mode in ("slurm", "pbs", "lsf"):
             try:
-                executor_job_id = submit_to_scheduler(mode, batch, cfg, sample_ids)
+                pipeline = _pipeline_copy(cfg, batch)
+                if pipeline is not None:
+                    typer.echo(f"  pipeline {batch.revision} = {pipeline.commit[:10]} from {pipeline.path}")
+                executor_job_id = submit_to_scheduler(mode, batch, cfg, sample_ids, pipeline)
+                mirror_backoff.succeeded()
+            except MirrorError as e:
+                # The server picks the version, so this is known only after claiming. Unreported,
+                # the claim expires and its jobs go back to pending without using a retry.
+                mirror_backoff.failed(str(e))
+                typer.echo(f"  ERROR: not submitting (will requeue via TTL): {e}", err=True)
+                continue
             except TemplatePathMissingError:
                 typer.echo(f"ERROR: submission.template_path required for mode={mode}", err=True)
                 raise typer.Exit(1)

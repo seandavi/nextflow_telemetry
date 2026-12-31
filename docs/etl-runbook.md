@@ -142,6 +142,25 @@ registrations sharing a sample key are untouched:
 DELETE FROM lake.cmgd.qc_metrics WHERE workflow_id = 'cmgd_humann3.9' AND version = '2.3.0';
 ```
 
+## Rerunning samples whose results are wrong
+
+`nf-etl rerun` runs completed samples again on the registration's current revision, for
+results that turned out wrong (first used for incomplete SRA downloads,
+seandavi/curatedMetagenomicsNextflow#158). `keys.txt` has one sample key per line.
+
+```sh
+export NF_OPERATOR_TOKEN=$(gcloud secrets versions access latest --secret=cdsci-nf-telemetry-v2-api-token --project=cdsci-infra)
+export CU_OPENALEX_LAKE_BACKEND=postgres
+uv run nf-etl rerun --registration cmgd_mpa4.2/2.3.0 --keys keys.txt             # counts only
+uv run nf-etl rerun --registration cmgd_mpa4.2/2.3.0 --keys keys.txt --execute
+```
+
+It returns their jobs to pending, deletes each sample's `MARK_COMPLETE` so the old files
+no longer count as published, and deletes their rows from the lake. The new results are
+ingested by the normal tick. **Until then the samples are missing from the lake**, and one
+that fails its rerun stays missing. Published releases don't change. Only completed jobs are
+rerun; the output lists keys it skipped. If it stops halfway, run it again.
+
 ## Backfilling a new table
 
 When a registration gets a spec for a new table, new samples get it from the next
@@ -249,8 +268,18 @@ uv run nf-etl deliver ... --sync             # build and upload
 A same-day rebuild replaces that day's folder; earlier dates are left alone.
 Every table is gzipped with mtime 0, so a rebuild of the same data gives the same
 checksums. `index.html` and the README summarize the samples rather than listing
-them; the per-sample rows, including the `qc_low_feature_tables` flag, are in
-`samples.tsv.gz`.
+them; the per-sample rows are in `samples.tsv.gz`, with two QC flags that list tables:
+
+- `qc_low_feature_tables`: the sample reports fewer than half the non-zero columns of the
+  median sample in its own collection, so studies of different depth aren't compared with
+  each other. A sample in several requested collections is flagged when it is low in any.
+  `_relab` tables aren't checked: same features as the raw table.
+- `qc_empty_tables`: the sample's row is present but all zero (say, no pathway reached
+  HUMAnN's threshold). These rows are left out of the medians and aren't flagged as low. A
+  sample whose output file is missing has no row in that table and gets neither flag.
+
+Deliverables built before #351 took one median over all collections and had no
+`qc_empty_tables`.
 
 
 ## Sample metadata (nf-meta, ADR 0012)
@@ -273,3 +302,11 @@ Reloading a release is a no-op: the ops run reports `idempotent`. The first
 release of a source is pinned. A later release is loaded alongside it and
 stays unpinned unless you pass `--pin`. An Olm release already loaded from one zip
 is refused from a different one, before anything is written.
+
+`load cmd` reads one sample table per `inst/curated/<study>/` directory:
+`<study>_sample.tsv`, or the legacy `<study>.tsv` when that is the only one. It prints a
+receipt with row and sample counts for each `included` study, and the reason for each
+`unsupported` one (no table in either layout, or no `sample_id` column; e.g. `OhJ_2016`)
+and `skipped` one (a table with no sample values). `other_files` lists files it did not
+read, such as a legacy table next to a `_sample.tsv`. Check `unsupported` before pinning.
+If nothing can be included, the load fails before writing.

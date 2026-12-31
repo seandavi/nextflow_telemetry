@@ -130,3 +130,26 @@ def test_metaphlan_task_with_no_exit_code_is_an_abort_not_oom(monkeypatch):
     r = assess(monkeypatch, [("2147483647", None, 2)])
     assert r.verdict() == "GREEN"
     assert "killed/aborted" in r.notes[0]
+
+
+def test_blocked_daemon_is_flagged(monkeypatch):
+    now = mod.datetime.now(mod.timezone.utc).isoformat()
+    daemons = [{"agent_id": a, "is_active": True, "last_seen_at": now, "blocked_reason": reason}
+               for a, reason in (("ok", None), ("bad", "GITHUB_TOKEN is missing"))]
+    monkeypatch.setattr(mod, "get", lambda *a, **k: daemons)
+    monkeypatch.setattr(mod, "check_client_drift", lambda r, d: None)
+    r = mod.Report()
+    mod.daemons_section(r, argparse.Namespace(api="x", daemon_stale_min=15))
+    assert r.attention == ["daemon bad is claiming nothing: GITHUB_TOKEN is missing"]
+
+
+def test_failures_are_counted_by_cluster_with_blank_as_unknown(monkeypatch):
+    rows = [("alpine", "failed"), ("alpine", "completed"), ("anvil", "completed"), ("anvil", "expired"),
+            (None, "failed"), ("", "completed")]
+    listed = [{"run_name": f"r{i}", "cluster": c, "status": s} for i, (c, s) in enumerate(rows)]
+    listed.append({"run_name": "old", "status": "failed"})  # a Worker from before the column
+    monkeypatch.setattr(mod, "get", lambda api, path: {"runs": listed} if path == "/api/runs" else {})
+    r = mod.Report()
+    mod.runs_section(r, argparse.Namespace(api="", daemon_stale_min=15, run_max_hours=18))
+    assert "  failed or expired, by cluster (newest 7 runs): alpine 1/2, anvil 1/2, unknown 2/3" in r.lines
+    assert r.verdict() == "GREEN"

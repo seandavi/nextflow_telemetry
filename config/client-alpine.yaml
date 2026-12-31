@@ -6,6 +6,7 @@ event_url: "https://nf-telemetry.seandavi.workers.dev/api"
 weblog_url: "https://nf-telemetry.seandavi.workers.dev/telemetry"
 token: "${NF_OPERATOR_TOKEN}"
 
+cluster: "alpine"   # stored on every run claimed here (#559); keep it stable
 profile: "alpine,r2"   # R2 output (ADR 0008); needs ~/.nf_tel.r2 and Nextflow >= 25.04
 continuous: true
 
@@ -13,7 +14,10 @@ dispatch:
   batch_size: 25
   # cmgd_humann4a2 DBs (HUMAnN 4, vOct22, BAQLaVa) staged 2026-10-17 via
   # `--databases_only`. claimBatch sorts by workflow_id, so humann4a2 drains first.
-  workflow_id: [cmgd_humann4a2, cmgd_mpa4.2]
+  # cmgd_asp2 runs on Alpine only, so its costs come from one kind of node
+  # (lwaldron/humann-accel#39). Don't add it to another cluster.
+  # cmgd_test is for pipeline experiments: small collections, never released.
+  workflow_id: [cmgd_humann4a2, cmgd_mpa4.2, cmgd_asp2, cmgd_test]
 
 submission:
   mode: slurm

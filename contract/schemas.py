@@ -173,6 +173,9 @@ class Run(Loose):
     last_known_slurm_state: str | None
     slurm_reason: str | None
     nextflow_log_uploaded_at: Iso | None
+    # Set by the Worker only: the Python service is retired by #380.
+    cluster: str | None = None
+    agent_id: str | None = None
     classification: str
 
 
@@ -246,6 +249,7 @@ class Daemon(Loose):
     workflow_id: str | None
     last_seen_at: Iso | None
     is_active: bool
+    blocked_reason: str | None
 
 
 class Stats(Loose):
@@ -258,6 +262,33 @@ class Stats(Loose):
     runs_by_status: dict[str, int]
     dead_letter_unresolved: int
     storage: dict[str, float] | None = None
+
+
+class CompletionTimelineRow(Loose):
+    """Zod `CompletionTimeline.rows` item."""
+
+    bucket_start: Iso
+    completed: int
+    cumulative_completed: int
+    remaining: int
+
+
+class CompletionTimeline(Loose):
+    """Zod `CompletionTimeline`."""
+
+    generated_at_utc: Iso
+    bucket: Literal["day"]
+    window_days: int
+    total: int
+    completed: int
+    failed: int
+    pending: int
+    in_flight: int
+    completed_last_24h: int
+    completed_prior_24h: int
+    completed_last_7d: int
+    oldest_pending_at: Iso | None
+    rows: list[CompletionTimelineRow]
 
 
 class RunningProcess(Loose):

@@ -21,7 +21,9 @@ from pathlib import Path
 from typing import Any, Literal
 
 import yaml
-from pydantic import BaseModel, Field, field_validator
+from pydantic import BaseModel, Field, field_validator, model_validator
+
+SHARED_SLURM_TEMPLATE = "submit_slurm.sh.j2"
 
 _ENV_REF = re.compile(r"\$\{([A-Za-z_][A-Za-z0-9_]*)\}")
 
@@ -83,7 +85,21 @@ class SubmissionConfig(BaseModel):
     template_path: Path | None = None
     max_concurrent_runs: int | None = None
     slurm_export_none: bool = True
+    # Directory for bare copies of the pipeline that jobs clone instead of GitHub (#565).
+    # Unset: every job clones from GitHub.
+    pipeline_mirror: Path | None = None
     defaults: dict[str, Any] = Field(default_factory=dict)
+
+    @model_validator(mode="after")
+    def _check_pipeline_mirror(self) -> "SubmissionConfig":
+        if self.pipeline_mirror is None:
+            return self
+        if not self.pipeline_mirror.is_absolute():
+            raise ValueError("pipeline_mirror must be an absolute path")
+        # Only this template launches from the copy; submit_to_scheduler checks that this file does.
+        if self.mode != "slurm" or self.template_path is None or self.template_path.name != SHARED_SLURM_TEMPLATE:
+            raise ValueError(f"pipeline_mirror needs mode: slurm and the {SHARED_SLURM_TEMPLATE} template")
+        return self
 
 
 class ClientConfig(BaseModel):
@@ -98,6 +114,9 @@ class ClientConfig(BaseModel):
     # Usually supplied via the NF_OPERATOR_TOKEN env var rather than YAML;
     # the env var overrides this field. Empty ⇒ no Authorization header sent.
     token: str | None = None
+    # Stable name of this cluster, stored on every run it claims (#559). Not the hostname:
+    # login nodes change. Unset means the run's cluster is unknown.
+    cluster: str | None = None
     profile: str = Field(default="standard", description="Nextflow profile passed as -profile to nextflow run. HPC-specific (e.g. 'anvil', 'alpine').")
     continuous: bool = Field(default=False, description="Keep daemon running when queue is empty, polling for new jobs.")
     dispatch: DispatchConfig = Field(default_factory=DispatchConfig)

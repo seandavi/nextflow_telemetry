@@ -322,6 +322,10 @@ _TABLE_COLUMNS: dict[tuple[str, str], tuple[str, str | None]] = {
     ("baqlava_vgb", "abundance"): (
         "BAQLaVa total abundance of the VGB, unnormalized; not a percentage.",
         "RPK (reads per kilobase)"),
+    ("sample_metadata_harmonized", "value"): ("The harmonized value for `field`.", None),
+    **{(t, "value"): ("The value for `field`: harmonized where the field map covers the field, "
+                      "else the source's own.", None)
+       for t in ("sample_metadata_cmd", "sample_metadata_olm")},
 }
 
 

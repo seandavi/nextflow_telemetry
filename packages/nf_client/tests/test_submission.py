@@ -349,7 +349,8 @@ def test_slurm_template_raises_task_cores_to_fit_a_per_core_memory_cap() -> None
     assert "--cpus-per-task" not in override()
 
 
-def _run_rendered(tmp_path, wrapper_body: str, env_extra: dict, signal_after: float | None = None):
+def _run_rendered(tmp_path, wrapper_body: str, env_extra: dict, signal_after: float | None = None,
+                  github: str = "export GITHUB_TOKEN=t\n", server_url: str = "u"):
     """Render the real template, stub nf-client, run the batch script under bash."""
     import os
     import signal as sig
@@ -365,12 +366,13 @@ def _run_rendered(tmp_path, wrapper_body: str, env_extra: dict, signal_after: fl
     (home / ".nf_tel.env").write_text(
         f"export NF_TEL_SCRATCH={scratch} NF_TEL_LOGS={logs} NF_TEL_STORE={tmp_path}/store "
         f"NF_TEL_SIF_CACHE={tmp_path}/sif NF_TEL_NXF_HOME={tmp_path}/nxf NF_TEL_MODULES=\n")
+    (home / ".nf_tel.github").write_text(github)
     (bindir / "nf-client").write_text("#!/bin/bash\n" + wrapper_body)
     (bindir / "nf-client").chmod(0o755)
     tmpl = Path(__file__).resolve().parents[3] / "templates" / "submit_slurm.sh.j2"
     ctx = {"mem": "1G", "cpus": 1, "time": "1:00:00", "partition": "p", "log_dir": str(logs),
            "run_name": "r1", "sample_ids": "s", "workflow_repository": "o/r",
-           "workflow_revision": "1.0", "profile": "local", "server_url": "u",
+           "workflow_revision": "1.0", "profile": "local", "server_url": server_url,
            "weblog_url": "w", "workflow_id": "wf", "workflow_version": "1",
            "metadata_tsv_content": ""}
     script = tmp_path / "job.sh"
@@ -383,6 +385,38 @@ def _run_rendered(tmp_path, wrapper_body: str, env_extra: dict, signal_after: fl
         os.kill(p.pid, sig.SIGUSR1)
     out, _ = p.communicate(timeout=30)
     return p.returncode, out, scratch / "4242"
+
+
+def test_missing_token_is_reported_and_nextflow_never_starts(tmp_path) -> None:
+    """The job-script guard reports through the real run-wrapper (#556)."""
+    import sys
+    import threading
+    from http.server import BaseHTTPRequestHandler, HTTPServer
+
+    bodies: list[bytes] = []
+
+    class Handler(BaseHTTPRequestHandler):
+        def do_POST(self) -> None:
+            bodies.append(self.rfile.read(int(self.headers["Content-Length"])))
+            self.send_response(200)
+            self.end_headers()
+
+        def log_message(self, *args: object) -> None:
+            pass
+
+    srv = HTTPServer(("127.0.0.1", 0), Handler)
+    threading.Thread(target=srv.serve_forever, daemon=True).start()
+    try:
+        rc, out, rundir = _run_rendered(
+            tmp_path, f'exec {sys.executable} -c "from nf_client.cli import app; app()" "$@"\n', {},
+            github="", server_url=f"http://127.0.0.1:{srv.server_port}/api")
+    finally:
+        srv.shutdown()
+        srv.server_close()
+    assert rc == 2 and not rundir.exists(), out
+    assert "missing credentials: GITHUB_TOKEN" in out
+    exited = [b for b in bodies if b"wrapper_exited" in b]
+    assert len(exited) == 1 and b"missing credentials: GITHUB_TOKEN" in exited[0]
 
 
 def test_run_dir_removed_on_success(tmp_path) -> None:

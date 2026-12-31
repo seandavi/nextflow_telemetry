@@ -25,6 +25,10 @@ event_url: "https://nf-telemetry-example.run.app/api"
 # URL that Nextflow sends weblog events to (-with-weblog).
 weblog_url: "https://nf-telemetry-example.run.app/telemetry"
 
+# Stable name of this cluster. The server stores it on every run this client claims,
+# so failures can be counted by cluster. Omit it and the cluster shows as unknown.
+cluster: "mycluster"
+
 # Nextflow -profile value passed to every run on this cluster.
 # Must match a profile defined in the pipeline's nextflow.config.
 profile: "myprofile"
@@ -63,6 +67,12 @@ submission:
   # environment to compute nodes (e.g. Alpine). Set to false on clusters where
   # the environment is clean (e.g. Anvil).
   slurm_export_none: false
+
+  # Optional, off by default: launch runs from a copy of the pipeline kept in this
+  # directory instead of cloning from GitHub (docs/hpc-deployment.md). Needs an absolute
+  # path that compute nodes can read and that is never purged, mode slurm, the shared
+  # submit_slurm.sh.j2 template, and registrations whose revision is a tag.
+  # pipeline_mirror: "${NF_TEL_HOME}/pipelines"
 
   # Variables injected into the submit script template. Keys below are what
   # submit_slurm.sh.j2 reads; account and qos are optional.

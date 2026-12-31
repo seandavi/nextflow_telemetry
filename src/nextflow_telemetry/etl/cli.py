@@ -11,6 +11,8 @@ every registration with an OutputSpec is processed, narrowed by ``--workflow`` /
   nf-etl tick    [--threshold 500]                  ingest iff backlog >= threshold or age fallback
   nf-etl backfill --registration W/V --table T [--dry-run]
                                                     fill one new table for samples already in the lake
+  nf-etl rerun --registration W/V --keys FILE [--execute]
+                                                    run completed samples again and drop their old results
   nf-etl volumes                                    measured sizes + extrapolations (markdown)
   nf-etl publish --registration W/V [--out DIR]     build a public release into the local store
   nf-etl publish --registration W/V --sync          upload the built dataset to r2:cmgd-public
@@ -23,9 +25,11 @@ from __future__ import annotations
 
 import argparse
 import json
+import os
 import subprocess
-from collections import defaultdict
+from collections import Counter, defaultdict
 from datetime import UTC, datetime
+from pathlib import Path
 
 import httpx
 from cdsci.lake import ops  # type: ignore[import-untyped]
@@ -149,6 +153,34 @@ def cmd_backfill(a) -> None:
                          "outputs; the next run tries them again")
 
 
+def cmd_rerun(a) -> None:
+    """Run completed samples again (``engine.rerun``). Without --execute, only counts."""
+    workflow_id, version = publish.parse_registration(a.registration)
+    keys = list(dict.fromkeys(Path(a.keys).read_text().split()))
+    with httpx.Client(timeout=60) as client:
+        reg = next((r for r in v2.registrations(client)
+                    if (r.workflow_id, r.version) == (workflow_id, version)), None)
+        if reg is None:
+            raise SystemExit(f"{a.registration}: not registered in v2")
+        items = v2.jobs(client, reg)
+        wanted = set(keys)
+        found = Counter(i["status"] for i in items if i["sample_key"] in wanted)
+        print(f"{_label(reg)} at revision {reg.revision}: {len(keys)} keys, jobs {dict(found)}, "
+              f"{len(keys) - found.total()} without a job")
+        if not a.execute:
+            print("dry run; --execute reruns the completed ones and deletes their old results")
+            return
+        token = os.environ.get("NF_OPERATOR_TOKEN")
+        if not token:
+            raise SystemExit("set NF_OPERATOR_TOKEN (docs/hpc-layout.md)")
+        con = lake.connect()
+        try:
+            summary = engine.rerun(con, reg, keys, lambda ids: v2.rerun_completed(client, ids, token), items)
+        finally:
+            con.close()
+    print(f"{_label(reg)}: {json.dumps(summary)}")
+
+
 def cmd_volumes(a) -> None:
     con = lake.connect()
     try:
@@ -217,7 +249,6 @@ def cmd_bucketed(a) -> None:
 def cmd_mirror(a) -> None:
     """Copy a built release to Zenodo (as an unpublished draft) or a Hugging Face
     Dataset repo (private unless --public). Never builds; never mints a DOI."""
-    from pathlib import Path
 
     from . import mirror
 
@@ -286,6 +317,10 @@ def main(argv: list[str] | None = None) -> None:
     bf.add_argument("--batch-size", type=int, default=engine.BATCH_SIZE,
                     help="samples per lake write (one ops run, one snapshot)")
     bf.add_argument("--dry-run", action="store_true", help="read and count, write nothing")
+    rr = sub.add_parser("rerun", help="run completed samples again and drop their old results")
+    rr.add_argument("--registration", required=True, help="<workflow_id>/<version>")
+    rr.add_argument("--keys", required=True, help="file of sample keys, one per line")
+    rr.add_argument("--execute", action="store_true", help="do it (default: only count)")
     sub.add_parser("volumes")
     pub = sub.add_parser("publish", help="public release of one registration (docs/data-access.md)")
     pub.add_argument("--registration", required=True, help="<workflow_id>/<version>")
@@ -336,7 +371,7 @@ def main(argv: list[str] | None = None) -> None:
 
     a = p.parse_args(argv)
     {"status": cmd_status, "ingest": cmd_ingest, "tick": cmd_tick, "parse": cmd_parse,
-     "backfill": cmd_backfill, "volumes": cmd_volumes, "publish": cmd_publish, "bucketed": cmd_bucketed,
+     "backfill": cmd_backfill, "rerun": cmd_rerun, "volumes": cmd_volumes, "publish": cmd_publish, "bucketed": cmd_bucketed,
      "mirror": cmd_mirror,
      "deliver": cmd_deliver}[a.cmd](a)
 

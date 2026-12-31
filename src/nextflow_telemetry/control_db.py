@@ -150,6 +150,9 @@ runs_tbl = Table(
     Column("claim_expires_at", DateTime(timezone=True), nullable=True),
     Column("submit_deadline", DateTime(timezone=True), nullable=True),
     Column("liveness_deadline", DateTime(timezone=True), nullable=True),
+    # Who claimed the run (#559), written by the Worker; null when the client didn't say.
+    Column("cluster", String, nullable=True),
+    Column("agent_id", String, nullable=True),
     CheckConstraint(
         "status in ('claimed','submitted','running','completed','failed','expired')",
         name="ck_runs_status",
@@ -233,6 +236,8 @@ daemons_tbl = Table(
     Column("status", String, nullable=False, server_default="idle"),
     Column("last_seen_at", DateTime(timezone=True), nullable=False),
     Column("started_at", DateTime(timezone=True), nullable=False),
+    # Why the daemon is claiming nothing (#556); null when it isn't blocked.
+    Column("blocked_reason", Text, nullable=True),
     # "stale" is computed when read and never stored.
     CheckConstraint("status in ('idle','running','stopped')", name="ck_daemons_status"),
     Index("ix_daemons_last_seen_at", "last_seen_at"),

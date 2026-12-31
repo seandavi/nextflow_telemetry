@@ -1,9 +1,12 @@
 """nf-meta: cMD unpivot, readset ids, and the views over a tiny in-memory schema."""
 import csv
+import io
+import tarfile
 from itertools import permutations
 
 import duckdb
 import pytest
+from cdsci.lake import Settings
 
 from nextflow_telemetry.meta import store, zoe, zoe_link
 
@@ -19,6 +22,75 @@ def test_unpivot_cmd_folds_ontology_and_unit_columns():
     assert out["age"]["value_unit"] == "Month"
     assert out["disease"]["value_ontology"] == "NCIT:C115935"
     assert out["age"]["ncbi_accession"] == "SRR1;SRR2" and out["age"]["curator"] == "c"
+
+
+def _cmd_archive(path, files):
+    with tarfile.open(path, "w:gz") as tar:
+        for name, text in files.items():
+            info = tarfile.TarInfo(f"repo-sha/inst/curated/{name}")
+            info.size = len(text.encode())
+            tar.addfile(info, io.BytesIO(text.encode()))
+    return path
+
+
+def _cmd_lake(tmp_path, monkeypatch, files):
+    """A local lake whose cMD download is an offline archive of ``files``."""
+    tgz = _cmd_archive(tmp_path / "cmd.tgz", files)
+    monkeypatch.setattr(store, "_fetch", lambda url, dest: tgz)
+    return store.connect(Settings(_env_file=None, lake_backend="local",
+                                  storage_base_uri=f"file://{tmp_path}/lake"))
+
+
+def test_load_cmd_loads_both_layouts_and_reports_every_study(tmp_path, monkeypatch):  # #329
+    sha = "a" * 40
+    con = _cmd_lake(tmp_path, monkeypatch, {
+        "README.md": "not a study",
+        "New_2020/New_2020_sample.tsv": "sample_id\tage\tsex\nn1\t30\tMale\nn2\t31\tNA\nn3\tNA\tNA\n",
+        "New_2020/New_2020_study.tsv": "study_name\nNew_2020\n",
+        "Old_2017/Old_2017.tsv": "sample_id\tage\no1\t40\n",
+        # Both layouts: the current one is read, the legacy one is reported, not merged.
+        "Both_2013/Both_2013_sample.tsv": "sample_id\tage\nb1\t50\n",
+        "Both_2013/Both_2013.tsv": "sample_id\tage\nb1\t99\nb2\t99\n",
+        "OhJ_2016/OhJ_2016_metadata.txt.nocheck": "StudySampleId\tAge\nm1\t5\n",
+        "OhJ_2016/mapping.txt": "MAPPED",
+        "NoId_2018/NoId_2018.tsv": "sample\tage\nx\t1\n",
+        "Other_2019/samples.tsv": "sample_id\tage\nx\t1\n",
+        "Empty_2021/Empty_2021_sample.tsv": "sample_id\tage\n",
+    })
+    try:
+        receipt = store.load_cmd(con, sha)
+        loaded = con.execute(f"SELECT study_name, sample_id, field, value FROM {store.S}.cmd_sample_values "
+                             "WHERE release = ? ORDER BY ALL", [sha]).fetchall()
+    finally:
+        con.close()
+    assert loaded == [("Both_2013", "b1", "age", "50"), ("New_2020", "n1", "age", "30"),
+                      ("New_2020", "n1", "sex", "Male"), ("New_2020", "n2", "age", "31"),
+                      ("Old_2017", "o1", "age", "40")]
+    assert receipt == {
+        "release": sha,
+        "studies": {"found": 7, "included": 3, "unsupported": 3, "skipped": 1},
+        "samples": 4, "values": 5,
+        "included": {
+            "Both_2013": {"layout": "sample", "rows": 1, "samples": 1, "other_files": ["Both_2013.tsv"]},
+            "New_2020": {"layout": "sample", "rows": 3, "samples": 2},
+            "Old_2017": {"layout": "legacy", "rows": 1, "samples": 1}},
+        "unsupported": {
+            "NoId_2018": {"layout": "legacy", "rows": 1, "reason": "sample table has no sample_id column"},
+            "OhJ_2016": {"reason": "no sample table in a supported layout",
+                         "other_files": ["OhJ_2016_metadata.txt.nocheck", "mapping.txt"]},
+            "Other_2019": {"reason": "no sample table in a supported layout",
+                           "other_files": ["samples.tsv"]}},
+        "skipped": {"Empty_2021": {"layout": "sample", "rows": 0, "reason": "no sample values"}}}
+
+
+def test_load_cmd_refuses_a_release_with_no_loadable_study(tmp_path, monkeypatch):  # #329
+    con = _cmd_lake(tmp_path, monkeypatch, {"X_2020/other.tsv": "sample_id\tage\ns\t1\n"})
+    try:
+        with pytest.raises(ValueError, match="no curated study could be loaded"):
+            store.load_cmd(con, "b" * 40)
+        assert con.execute(f"SELECT count(*) FROM {store.S}.source_releases").fetchone() == (0,)
+    finally:
+        con.close()
 
 
 def test_readset_id_golden_vectors():  # ADR-0007

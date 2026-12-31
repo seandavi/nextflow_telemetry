@@ -311,6 +311,8 @@ def daemons_section(r, args):
             flagstr = "  <-- STALE"
         if d.get("is_active", True) is not False:
             check_client_drift(r, d)
+            if d.get("blocked_reason"):
+                r.flag(f"daemon {d['agent_id']} is claiming nothing: {d['blocked_reason']}")
         r.say(f"  {d['agent_id']:<40} status={d.get('status')} "
               f"active_runs={d.get('active_runs')} last_seen={seen}{flagstr}")
 
@@ -372,6 +374,17 @@ def throughput(r, api, pk, js):
                f"claimBatch), so it may be starved behind another registration")
 
 
+def failures_by_cluster(listed):
+    """'alpine 3/20, unknown 0/5': failed or expired runs / all runs. A run claimed by a
+    client that sent no cluster (#559) is unknown. Expired = claimed but never submitted."""
+    counts = {}
+    for x in listed:
+        n = counts.setdefault(x.get("cluster") or "unknown", [0, 0])
+        n[0] += x["status"] in ("failed", "expired")
+        n[1] += 1
+    return ", ".join(f"{c} {bad}/{n}" for c, (bad, n) in sorted(counts.items())) or "no runs"
+
+
 def runs_section(r, args):
     """Active runs: age, heartbeat, job counts. /runs lists only the newest 50, so a
     shortfall against /admin/stats means older live runs are hidden from this view."""
@@ -385,6 +398,7 @@ def runs_section(r, args):
     if live > len(runs):
         r.flag(f"{live - len(runs)} live run(s) older than the newest 50 — not checked here; "
                f"long-lived runs hide there (see #350)")
+    r.say(f"  failed or expired, by cluster (newest {len(listed)} runs): {failures_by_cluster(listed)}")
     old = []
     for x in sorted(runs, key=lambda x: x.get("started_at") or "~"):
         x["jobs"] = get(api, f"/api/runs/{x['run_name']}").get("job_status_counts") or {}

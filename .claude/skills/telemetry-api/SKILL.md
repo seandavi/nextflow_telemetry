@@ -47,7 +47,8 @@ Path = base + `/api` + router-prefix + route.
 - `POST /close-run` — close a single run by name
 
 ### runs (`/api/runs`)
-- `GET  /` — list runs newest-first, each with derived `classification`
+- `GET  /` — list runs newest-first, each with derived `classification`,
+  and the `cluster` and `agent_id` that claimed it (null = the client didn't say)
 - `GET  /{run_name}` — full row + `task_status_counts` + log availability
 - `POST /{run_name}/event` — lifecycle events (clients use this, not you)
 
@@ -57,6 +58,10 @@ Path = base + `/api` + router-prefix + route.
 ### daemons (`/api/daemons`)
 - `GET  /` — registered daemons + last heartbeat
 - `DELETE /{agent_id}` — deregister
+
+### jobs (`/api/jobs`)
+- `GET /completion-timeline?window_days=30` — jobs completed and jobs left per UTC
+  day (active versions), plus completions in the last 24 h, the 24 h before and 7 d
 
 ### dispatch (`/api/dispatch`) — clients only
 - `POST /batch` `/submitted` `/requeue-expired`

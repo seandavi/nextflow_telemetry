@@ -18,6 +18,7 @@
  * clock is only used to classify rows it has just read.
  */
 import type { Client } from "pg";
+import { COMPLETION_TIMELINE_SQL, completionTimeline, type TimelineGroup } from "./completion-timeline";
 import { pgFloat, pgInt, pgJson, pgText, pgTime, tx } from "./db";
 import { canonicalJson, normalizeRuns, readsetIdForRuns } from "./readset";
 import type { Env } from "./types";
@@ -51,7 +52,7 @@ const RUN_STALE_MS = 15 * 60_000;
 const RUN_COLUMNS = `run_name, run_id, workflow_id, workflow_version, workflow_pk, revision,
   status, executor_job_id, claimed_at, submitted_at, started_at, completed_at,
   last_heartbeat_at, wait_seconds, wrapper_exit_code, last_known_slurm_state, slurm_reason,
-  nextflow_log_uploaded_at`;
+  nextflow_log_uploaded_at, cluster, agent_id`;
 
 const COLLECTIONS_OF = (x: string) =>
   `coalesce((select array_agg(cs.collection_id order by cs.collection_id) from collection_samples cs where cs.sample_id = ${x}), '{}')`;
@@ -662,9 +663,15 @@ export class ControlStore {
   /**
    * Claim up to `limit` pending jobs of ONE workflow version and mint a run. The version comes
    * from the pending job with the highest priority, then the oldest created_at, then the
-   * lowest id, across the requested workflows (#373 departure 3).
+   * lowest id, across the requested workflows (#373 departure 3). `claimant` is stored on the
+   * run (#559); daemons older than that send neither field.
    */
-  async claimBatch(limit: number, workflowIds: string[] | null, workflowVersion: string | null) {
+  async claimBatch(
+    limit: number,
+    workflowIds: string[] | null,
+    workflowVersion: string | null,
+    claimant: { cluster: string | null; agent_id: string | null },
+  ) {
     return tx(this.db, async () => {
       const pick = await this.first(
         `select j.workflow_pk from jobs j join workflows w on w.id = j.workflow_pk
@@ -687,9 +694,9 @@ export class ControlStore {
 
       const runName = "r" + uuidv7();
       await this.db.query(
-        `insert into runs (run_name, workflow_id, workflow_version, workflow_pk, revision, status, claimed_at, claim_expires_at)
-         values ($1, $2, $3, $4, $5, 'claimed', now(), now() + make_interval(secs => $6::float8))`,
-        [runName, wf.workflow_id, wf.version, workflowPk, wf.revision, this.policy.claimTtlSeconds],
+        `insert into runs (run_name, workflow_id, workflow_version, workflow_pk, revision, status, claimed_at, claim_expires_at, cluster, agent_id)
+         values ($1, $2, $3, $4, $5, 'claimed', now(), now() + make_interval(secs => $6::float8), $7, $8)`,
+        [runName, wf.workflow_id, wf.version, workflowPk, wf.revision, this.policy.claimTtlSeconds, claimant.cluster, claimant.agent_id],
       );
       await this.db.query(`update jobs set status = 'claimed', run_name = $1 where id = any($2::int[])`, [
         runName,
@@ -858,6 +865,19 @@ export class ControlStore {
       await this.db.query(`update dead_letter set resolved_at = now() where id = any($1::int[])`, [matched.map((m) => m.id)]);
       return matched.length;
     });
+  }
+
+  /**
+   * Return completed jobs to pending, for samples whose results turned out wrong. The published
+   * files and lake rows of the old run are the caller's to clear (`nf-etl rerun`).
+   */
+  async rerunCompleted(jobIds: number[]): Promise<number[]> {
+    const rows = await this.rows(
+      `update jobs set status = 'pending', retry_count = 0, run_name = null, completed_at = null
+        where id = any($1::int[]) and status = 'completed' returning id`,
+      [jobIds],
+    );
+    return rows.map((r) => r.id as number).sort((a, b) => a - b);
   }
 
   /** Return a workflow's running and failed jobs to pending, resolving the dead letters of the failed ones. */
@@ -1349,6 +1369,13 @@ export class ControlStore {
     };
   }
 
+  /** Jobs completed and jobs left per UTC day under the active workflow versions (#117). */
+  async completionTimeline(windowDays: number) {
+    const now = new Date();
+    const groups = await this.rows(COMPLETION_TIMELINE_SQL, [now.toISOString(), windowDays]);
+    return completionTimeline(groups as TimelineGroup[], now, windowDays);
+  }
+
   /** Pending work on active workflows that no live daemon is configured to claim. */
   async dispatchability(): Promise<Row> {
     const pending = await this.rows(
@@ -1380,13 +1407,14 @@ export class ControlStore {
   async daemonHeartbeat(req: Row): Promise<Row> {
     const row = (await this.first(
       `insert into daemons (agent_id, hostname, workflow_id, profile, nf_client_version, config_yaml, mode,
-                            batch_size, max_concurrent_runs, active_runs, status, last_seen_at, started_at)
-       values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, now(), now())
+                            batch_size, max_concurrent_runs, active_runs, status, blocked_reason, last_seen_at, started_at)
+       values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, now(), now())
        on conflict (agent_id) do update set
          hostname = excluded.hostname, workflow_id = excluded.workflow_id, profile = excluded.profile,
          nf_client_version = excluded.nf_client_version, config_yaml = excluded.config_yaml, mode = excluded.mode,
          batch_size = excluded.batch_size, max_concurrent_runs = excluded.max_concurrent_runs,
-         active_runs = excluded.active_runs, status = excluded.status, last_seen_at = excluded.last_seen_at,
+         active_runs = excluded.active_runs, status = excluded.status, blocked_reason = excluded.blocked_reason,
+         last_seen_at = excluded.last_seen_at,
          started_at = case when daemons.status = 'stopped' or daemons.last_seen_at < now() - interval '2 minutes'
                            then excluded.started_at else daemons.started_at end
        returning *`,
@@ -1402,6 +1430,7 @@ export class ControlStore {
         req.max_concurrent_runs ?? null,
         req.active_runs ?? 0,
         req.status ?? "idle",
+        req.blocked_reason ?? null,
       ],
     ))!;
     return withActivity(row);

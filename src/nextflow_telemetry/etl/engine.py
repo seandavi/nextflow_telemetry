@@ -9,7 +9,7 @@ import json
 import logging
 import time
 from collections import defaultdict
-from collections.abc import Collection
+from collections.abc import Callable, Collection
 from concurrent.futures import ThreadPoolExecutor, as_completed
 
 import duckdb
@@ -199,6 +199,33 @@ def process(con: duckdb.DuckDBPyConnection, reg: Registration, jobs: list[Comple
     summary["seconds"] = round(time.monotonic() - start, 1)
     summary["rows_per_s"] = round(sum(summary["tables"].values()) / max(summary["seconds"], 0.1))
     return summary
+
+
+def rerun(con: duckdb.DuckDBPyConnection, reg: Registration, keys: list[str],
+          reset: Callable[[list[int]], list[int]], items: list[dict]) -> dict:
+    """Run completed samples again: ``reset`` returns their jobs (``items``, as v2 lists
+    them) to pending, then their MARK_COMPLETE and lake rows are deleted, so the next tick
+    ingests the new results as it would a new sample's.
+
+    In that order: once a job is pending, no tick can ingest the old files again. Keys whose
+    job isn't completed are skipped, except that one already waiting to run (pending) is
+    cleaned up again, so repeating a rerun that stopped halfway finishes it."""
+    by_key = {i["sample_key"]: i for i in items}
+    done = {by_key[k]["job_id"]: k for k in keys if k in by_key and by_key[k]["status"] == "completed"}
+    clear = [k for k in keys if k in by_key and by_key[k]["status"] == "pending"]
+    clear += [done[i] for i in (reset(list(done)) if done else [])]
+    for k in clear:
+        if prefix := source.locate(reg.workflow_id, reg.version, k):
+            source.unpublish(prefix)
+    old = sorted(lake.ingested_keys(con, reg.workflow_id, reg.version) & set(clear))
+    if old:
+        lake.drop_stage(con)
+        with ops.run(con, source=lake.SOURCE.name, target=f"lake.{lake.SCHEMA}",
+                     version=f"{reg.workflow_id}/{reg.version}") as r:
+            r.rows = 0
+            lake.write_batch(con, r, reg.workflow_id, reg.version, old)  # nothing staged: only deletes
+    return {"requeued": len(clear), "lake_samples_deleted": len(old),
+            "skipped": sorted(set(keys) - set(clear))}
 
 
 def backfill(con: duckdb.DuckDBPyConnection, reg: Registration, table: str,

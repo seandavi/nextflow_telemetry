@@ -24,7 +24,8 @@ export const ClaimRequest = z.object({
   limit: z.number().int().min(1).max(500).default(50),
   workflow_id: z.union([z.string(), z.array(z.string())]).nullish().describe("Restrict the claim to these workflow ids"),
   workflow_version: z.string().nullish(),
-  agent_id: z.string().optional(),
+  cluster: z.string().nullish().describe("The client config's `cluster` name, stored on the run; omit if unknown"),
+  agent_id: z.string().nullish().describe("As in the daemon's heartbeat; stored on the run"),
   hostname: z.string().optional(),
 });
 
@@ -87,6 +88,7 @@ export const DaemonHeartbeatRequest = z.looseObject({
   max_concurrent_runs: z.number().int().nullish(),
   active_runs: z.number().int().nullish(),
   status: z.enum(["idle", "running", "stopped"]).nullish(),
+  blocked_reason: z.string().nullish().describe("Why the daemon is claiming nothing; omit when it isn't blocked"),
 });
 
 export const CloseRunRequest = z.object({ run_name: z.string() });
@@ -218,6 +220,8 @@ export const Run = z.looseObject({
   last_known_slurm_state: z.string().nullable(),
   slurm_reason: z.string().nullable(),
   nextflow_log_uploaded_at: isoNull,
+  cluster: z.string().nullable().describe("Cluster that claimed the run; null if the client didn't send one"),
+  agent_id: z.string().nullable().describe("Daemon that claimed the run; null if the client didn't send one"),
   classification: z.string().describe("ADR-0002: active | stalled | wrapper-failed | ended-no-log | completed | …"),
 });
 
@@ -276,6 +280,7 @@ export const Daemon = z.looseObject({
   workflow_id: z.string().nullable(),
   last_seen_at: isoNull,
   is_active: z.boolean(),
+  blocked_reason: z.string().nullable(),
 });
 
 export const Stats = z.object({
@@ -285,6 +290,31 @@ export const Stats = z.object({
   jobs_by_status_active: z.record(z.string(), z.number().int()),
   runs_by_status: z.record(z.string(), z.number().int()),
   dead_letter_unresolved: z.number().int(),
+});
+
+export const CompletionTimeline = z.looseObject({
+  generated_at_utc: iso,
+  bucket: z.literal("day"),
+  window_days: z.number().int(),
+  total: z.number().int().describe("Jobs of the active workflow versions; every count here has that scope"),
+  completed: z.number().int(),
+  failed: z.number().int(),
+  pending: z.number().int(),
+  in_flight: z.number().int().describe("claimed, submitted or running"),
+  completed_last_24h: z.number().int().describe("Rolling 24 hours up to generated_at_utc"),
+  completed_prior_24h: z.number().int().describe("The 24 hours before those"),
+  completed_last_7d: z.number().int(),
+  oldest_pending_at: isoNull.describe("created_at of the oldest pending job"),
+  rows: z
+    .array(
+      z.looseObject({
+        bucket_start: iso,
+        completed: z.number().int().describe("Jobs completed that UTC day"),
+        cumulative_completed: z.number().int().describe("Jobs completed by the end of the day"),
+        remaining: z.number().int().describe("Jobs created but not completed or failed at the end of the day"),
+      }),
+    )
+    .describe("One row per UTC day, oldest first, days without completions included; the last row is today so far"),
 });
 
 export const RunningProcesses = z.looseObject({
@@ -524,6 +554,8 @@ export const RequeueDeadLetterRequest = z.strictObject({
   job_ids: z.array(Int4).nullish(),
 });
 
+export const RerunCompletedRequest = z.strictObject({ job_ids: z.array(Int4).min(1) });
+
 export const BulkRegistered = z.object({
   received: z.number().int(),
   samples_inserted: z.number().int(),
@@ -601,3 +633,4 @@ export const DeadLetterList = z.object({
 });
 
 export const RequeuedDeadLetter = z.object({ requeued: z.number().int() });
+export const RerunCompleted = z.object({ requeued: z.array(z.number().int()) });
