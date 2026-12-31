@@ -15,9 +15,7 @@ dispatch:
   # `--databases_only`; claimBatch sorts by workflow_id, so humann4a2 drains
   # first. Anvil's 2026-10-16..26 power work takes node subsets out by
   # reservation, so SLURM schedules around it.
-  # cmgd_asp2 runs on Anvil only: its CPU-hours and charges go into the ACCESS
-  # Maximize request (lwaldron/humann-accel#39). Don't add it to another cluster.
-  workflow_id: [cmgd_humann4a2, cmgd_mpa4.2, cmgd_asp2]
+  workflow_id: [cmgd_humann4a2, cmgd_mpa4.2]
 
 submission:
   mode: slurm

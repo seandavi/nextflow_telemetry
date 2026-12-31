@@ -13,7 +13,9 @@ dispatch:
   batch_size: 25
   # cmgd_humann4a2 DBs (HUMAnN 4, vOct22, BAQLaVa) staged 2026-10-17 via
   # `--databases_only`. claimBatch sorts by workflow_id, so humann4a2 drains first.
-  workflow_id: [cmgd_humann4a2, cmgd_mpa4.2]
+  # cmgd_asp2 runs on Alpine only, so its costs come from one kind of node
+  # (lwaldron/humann-accel#39). Don't add it to another cluster.
+  workflow_id: [cmgd_humann4a2, cmgd_mpa4.2, cmgd_asp2]
 
 submission:
   mode: slurm
