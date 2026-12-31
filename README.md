@@ -163,7 +163,8 @@ readset id ([ADR 0007](docs/adr/0007-readset-identity.md)).
 5. When `MARK_COMPLETE` fires for a sample, v2 marks that job `completed`. If a run ends or
    its deadline passes without it, the job fails or is re-queued within the retry budget.
 6. On exit the wrapper posts `wrapper_exited` and uploads `.nextflow.log`, so a run that
-   dies before any weblog event is still diagnosable.
+   dies before any weblog event is still diagnosable. It retries this event for up to
+   3 minutes; the last try leaves the logs out.
 7. `nf-etl` loads finished outputs into the shared DuckLake and builds public releases;
    `nf-meta` loads sample metadata from cataloged sources
    ([ADR 0011](docs/adr/0011-results-storage-and-publication.md),

@@ -211,13 +211,15 @@ def test_daemon_survives_unreachable_api(tmp_path: Path):
         cli.daemon(config=cfg_file, batch_size=0, poll_interval=0.0, continuous=False)
 
 
-def test_run_wrapper_subcommand_propagates_exit_code():
+def test_run_wrapper_subcommand_propagates_exit_code(monkeypatch):
     """`nf-client run-wrapper -- <cmd>` execs the trailing command (single-dash
     flags passed through) and returns its exit code; unreachable telemetry is
     swallowed."""
     from typer.testing import CliRunner
+    from nf_client import run_wrapper
     from nf_client.cli import app
 
+    monkeypatch.setattr(run_wrapper, "_EXIT_TOTAL_SECONDS", 0.5)
     runner = CliRunner()
     U = "http://127.0.0.1:9/api"   # unreachable → telemetry no-op
 
