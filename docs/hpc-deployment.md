@@ -89,11 +89,15 @@ submission:
   After claiming a batch it looks for the registered tag's copy, and contacts GitHub only if
   there is none. A lock file per repository keeps two fetches from overlapping.
 - Each job still makes its own checkout in `$WORKDIR/assets`, from the copy. It checks that the
-  checkout is at the commit the daemon found, and doesn't start the run otherwise. That check is
-  in `submit_slurm.sh.j2`; the daemon submits nothing if its copy of the template lacks it.
+  checkout is at the commit the daemon found, and doesn't start the run otherwise. `nf-client`
+  writes that check and `submit_slurm.sh.j2` only places it; the daemon submits nothing if its
+  copy of the template leaves it out.
 - Only tags launch. A branch or a commit SHA is refused.
 - The manifest's revision is always the registered tag. A GitHub launch can record another tag
-  of the same commit instead, if there is one (Nextflow 25.10.8).
+  of the same commit instead, even one added later (Nextflow 25.10.8). So on a cluster with this
+  setting, run only releases whose commit has one tag, and never add a second tag to that commit
+  while the release is in use. Otherwise the label depends on which cluster ran the sample.
+  Nothing enforces this; the commit is the same either way.
 - A tag never moves in the copy. If one is moved on GitHub, this cluster keeps the old commit;
   release a new tag instead.
 - The GitHub token is neither checked nor needed on that cluster. R2 keys still are.
@@ -132,7 +136,9 @@ Before turning it on for a cluster:
    python3 scripts/compare_pipeline_manifests.py github.json mirror.json
    ```
 
-   Use a revision whose commit has only one tag, or the labels can differ (see above).
+   The labels match only while the commit has one tag, so a pass here holds only as long as
+   nobody adds another (see above). To list a release's tags:
+   `git ls-remote --tags <repository_url> | grep <commit>`.
    `command_line` always differs: it names the copy instead of the GitHub URL.
 5. Launch once from a compute node that can't reach GitHub.
 

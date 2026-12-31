@@ -95,7 +95,11 @@ def test_a_copy_holds_only_its_own_tag(tmp_path, upstream):
 
 
 def test_pinned_nextflow_records_the_registered_tag(tmp_path, upstream):
-    """With real 25.10.8: the label is the tag asked for, whenever another tag was added."""
+    """With real 25.10.8: the label is the tag asked for, whenever another tag was added.
+
+    A direct launch agrees only while the commit has one tag, hence the one-tag rule in
+    docs/hpc-deployment.md.
+    """
     env = {**os.environ, "NXF_VER": "25.10.8", "NXF_ASSETS": str(tmp_path / "assets"), "NXF_ANSI_LOG": "false"}
 
     def nextflow(*args: str) -> str:
@@ -105,13 +109,20 @@ def test_pinned_nextflow_records_the_registered_tag(tmp_path, upstream):
         pytest.skip("needs Nextflow 25.10.8")
     head = commit(upstream, 'println "GOT ${workflow.revision} ${workflow.commitId}"')
     git(upstream, "tag", "v1")
-    git(upstream, "tag", "a1")  # Nextflow prefers this one when it sees both
-    before = prepare(tmp_path / "before", url(upstream), "v1")
-    git(upstream, "tag", "a0")
-    for copy in (before, prepare(tmp_path / "after", url(upstream), "v1")):
-        nextflow("pull", copy.url, "-revision", "v1")
-        assert f"GOT v1 {head}" in nextflow("run", copy.url, "-revision", "v1")
+
+    def launch(source: str) -> str:
+        nextflow("pull", source, "-revision", "v1")
+        out = nextflow("run", source, "-revision", "v1")
         shutil.rmtree(tmp_path / "assets")
+        return next(line for line in out.splitlines() if line.startswith("GOT"))
+
+    direct = f"file:{upstream}"
+    before = prepare(tmp_path / "before", url(upstream), "v1")
+    assert launch(direct) == launch(before.url) == f"GOT v1 {head}"
+    git(upstream, "tag", "a1")  # Nextflow prefers this one when it sees both
+    after = prepare(tmp_path / "after", url(upstream), "v1")
+    assert launch(before.url) == launch(after.url) == f"GOT v1 {head}"
+    assert launch(direct) == f"GOT a1 {head}"
 
 
 def test_only_tags_launch(tmp_path, upstream):
@@ -187,13 +198,13 @@ def _batch(revision: str = "1.0", repository_url: str = "https://github.com/o/r"
     })
 
 
-def _render(log_dir: Path, pipeline=None) -> str:
+def _render(log_dir: Path, pipeline=None, template: Path = TEMPLATE) -> str:
     cfg = ClientConfig.model_validate({
         "server_url": "http://x/api", "weblog_url": "w",
         "submission": {"mode": "slurm", "defaults": {
             "mem": "1G", "cpus": 1, "time": "1:00:00", "partition": "p", "log_dir": str(log_dir)}},
     })
-    return render_submission_script(TEMPLATE, build_submission_context(_batch(), cfg, ["s1"], pipeline))
+    return render_submission_script(template, build_submission_context(_batch(), cfg, ["s1"], pipeline))
 
 
 def test_without_the_setting_the_job_still_clones_from_github():
@@ -213,7 +224,7 @@ fi
 """
 
 
-def _run_job(tmp_path: Path, pipeline, **env: str):
+def _run_job(tmp_path: Path, pipeline, template: Path = TEMPLATE, **env: str):
     dirs = {d: tmp_path / d for d in ("home", "scratch", "logs", "bin")}
     for d in dirs.values():
         d.mkdir()
@@ -228,7 +239,7 @@ def _run_job(tmp_path: Path, pipeline, **env: str):
     calls.touch()
     # No GITHUB_TOKEN anywhere: a launch from the copy doesn't need one.
     result = subprocess.run(
-        ["bash"], input=_render(dirs["logs"], pipeline), text=True, capture_output=True, cwd=tmp_path,
+        ["bash"], input=_render(dirs["logs"], pipeline, template), text=True, capture_output=True, cwd=tmp_path,
         env={"HOME": str(dirs["home"]), "PATH": f"{dirs['bin']}:/usr/bin:/bin", "SLURM_JOB_ID": "42", "CALLS": str(calls), **env},
     )
     return result.returncode, result.stdout + result.stderr, calls.read_text().splitlines()
@@ -253,13 +264,20 @@ def test_job_reports_a_failed_clone(tmp_path, upstream):
     copy = prepare(tmp_path / "m", url(upstream), "1.0")
     rc, out, calls = _run_job(tmp_path, copy, PULL_FAILS="1")
     assert rc == 2 and len(calls) == 1
-    assert "no such repository" in out and "could not clone 1.0" in out
+    assert "no such repository" in out and "1.0 could not be cloned from" in out
 
 
 def test_a_template_without_the_commit_check_is_never_submitted(tmp_path, upstream, monkeypatch):
     """The shared template from before #565 has the same filename and renders without complaint."""
     old = tmp_path / "submit_slurm.sh.j2"
     old.write_text("export GITHUB_TOKEN\nnextflow run {{ workflow_repository }} -revision {{ workflow_revision }}\n")
+    # Today's template with the check replaced by a line that only prints the commit.
+    copy = prepare(tmp_path / "m", url(upstream), "1.0")
+    printing = tmp_path / "printing" / "submit_slurm.sh.j2"
+    printing.parent.mkdir()
+    block = "{{ pipeline_checkout | default('') }}"
+    assert TEMPLATE.read_text().count(block) == 1
+    printing.write_text(TEMPLATE.read_text().replace(block, f"echo expected {copy.commit}"))
     submitted = []
     monkeypatch.setitem(SCHEDULER_SUBMITTERS, "slurm", lambda script, cfg: submitted.append(script) or "1")
 
@@ -269,12 +287,23 @@ def test_a_template_without_the_commit_check_is_never_submitted(tmp_path, upstre
             "defaults": {"mem": "1G", "cpus": 1, "time": "1:00:00", "partition": "p", "log_dir": "/l"}}})
         return submit_to_scheduler("slurm", _batch(), cfg, ["s1"], pipeline)
 
-    copy = prepare(tmp_path / "m", url(upstream), "1.0")
-    with pytest.raises(MirrorError, match="does not check the pipeline commit"):
-        submit(old, copy)
+    for template in (old, printing):
+        with pytest.raises(MirrorError, match="does not check the pipeline commit"):
+            submit(template, copy)
     assert not submitted
     assert submit(TEMPLATE, copy) == "1"
     assert submit(old, None) == "1"  # launching from GitHub needs no check
+
+
+@pytest.mark.parametrize("around", ["echo {commit}", "if false; then\n{block}\nfi", "cat <<'X'\n{block}\nX"])
+def test_a_job_that_skips_the_check_has_no_pipeline_to_launch(tmp_path, upstream, around):
+    copy = prepare(tmp_path / "m", url(upstream), "1.0")
+    template = tmp_path / "submit_slurm.sh.j2"
+    block = "{{ pipeline_checkout | default('') }}"
+    template.write_text(TEMPLATE.read_text().replace(block, around.format(block=block, commit=copy.commit)))
+    rc, out, calls = _run_job(tmp_path, copy, template)
+    assert rc != 0 and not calls
+    assert "PIPELINE_COPY: was not checked" in out
 
 
 # ── the daemon ──────────────────────────────────────────────────────────────

@@ -59,7 +59,7 @@ trap cleanup EXIT
 # The daemon checks these before claiming (#556); this catches a file that changed while the
 # job was queued. Failing through run-wrapper tells the server now, not at the 168 h backstop.
 MISSING=
-for v in{% if not pipeline_commit | default('') %} GITHUB_TOKEN{% endif %}{% if 'r2' in profile.split(',') %} R2_ACCOUNT_ID R2_ACCESS_KEY_ID R2_SECRET_ACCESS_KEY{% endif %}; do
+for v in{% if not pipeline_checkout | default('') %} GITHUB_TOKEN{% endif %}{% if 'r2' in profile.split(',') %} R2_ACCOUNT_ID R2_ACCESS_KEY_ID R2_SECRET_ACCESS_KEY{% endif %}; do
   [ -n "${!v:-}" ] || MISSING="$MISSING $v"
 done
 if [ -n "$MISSING" ]; then
@@ -79,24 +79,9 @@ export NXF_ASSETS=$WORKDIR/assets
 mkdir -p tempdir
 export TMPDIR=$WORKDIR/tempdir
 export NXF_TEMP=$WORKDIR/tempdir
-{% if pipeline_commit | default('') %}
-# Launch from the cluster's own pipeline copy, not GitHub (#565). Clone it now and check the
-# commit; `nextflow run` below finds the clone in NXF_ASSETS and uses it.
-PIPELINE_ERROR=
-if ! timeout 600 nextflow -log pipeline-pull.log pull "{{ workflow_repository }}" -revision {{ workflow_revision }} > pipeline-pull.out 2>&1; then
-  PIPELINE_ERROR="could not clone {{ workflow_revision }} from {{ workflow_repository }}"
-else
-  PIPELINE_HEAD=$(cat "$NXF_ASSETS"/local/*/.git/HEAD 2>&1)
-  [ "$PIPELINE_HEAD" = "{{ pipeline_commit }}" ] ||
-    PIPELINE_ERROR="{{ workflow_revision }} from {{ workflow_repository }} is at $PIPELINE_HEAD, expected {{ pipeline_commit }}"
-fi
-if [ -n "$PIPELINE_ERROR" ]; then
-  nf-client run-wrapper --run-name {{ run_name }} --telemetry-url {{ event_url | default(server_url) }} -- \
-    bash -c 'cat pipeline-pull.out >&2; echo "pipeline copy: $1; not starting" >&2; exit 2' _ "$PIPELINE_ERROR"
-  NF_EXIT=2
-  exit 2
-fi
-{% endif %}
+{# With submission.pipeline_mirror, nf-client's code to clone the pipeline copy and check its
+   commit. It sets the variable that workflow_repository then names. -#}
+{{ pipeline_checkout | default('') }}
 # Per-sample tasks run as SLURM jobs on the same account as this wrapper, in
 # task_partition when the client yaml sets one (FASRC: wrapper on `huttenhower`,
 # tasks on `hsph,shared`), else in the wrapper's partition. store_dir and its bind come from NF_TEL_STORE so the reference DBs
@@ -152,7 +137,7 @@ nf-client run-wrapper \
   --run-name {{ run_name }} \
   --telemetry-url {{ event_url | default(server_url) }} \
   -- \
-  nextflow run {% if pipeline_commit | default('') %}"{{ workflow_repository }}"{% else %}{{ workflow_repository }}{% endif %} \
+  nextflow run {% if pipeline_checkout | default('') %}"{{ workflow_repository }}"{% else %}{{ workflow_repository }}{% endif %} \
     -name {{ run_name }} \
     -revision {{ workflow_revision }} \
     -profile {{ profile }} \
