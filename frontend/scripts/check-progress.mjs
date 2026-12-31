@@ -38,6 +38,12 @@ for (const [last, prior] of [[0, 0], [0, 48], [4, 100]]) {
   assert.equal(stalled(last, prior, { oldest_pending_at: ago(0.5) }), null, `work registered after the queue drained: ${last}/${prior}`)
 }
 for (const prior of [0, 48]) assert.equal(stalled(0, prior, { pending: 0 }), null, 'no alert without pending work')
+// The end of a run (#548): fewer jobs left than completed in the prior 24 h.
+assert.equal(stalled(4, 100, { pending: 3, in_flight: 0 }), null, 'a drop with 3 jobs left is the run finishing')
+assert.equal(stalled(4, 100, { pending: 300, in_flight: 0 }), 'slowed', 'the same drop with 300 jobs left')
+assert.equal(stalled(0, 0, { pending: 3, in_flight: 0 }), 'stopped', 'a stuck tail still alerts')
+assert.equal(stalled(4, 100, { pending: 60, in_flight: 39 }), null, '99 jobs left, under a day at the earlier rate')
+assert.equal(stalled(4, 100, { pending: 60, in_flight: 40 }), 'slowed', 'jobs in flight count as left')
 
 // --- Overview ---
 let current = timeline()
