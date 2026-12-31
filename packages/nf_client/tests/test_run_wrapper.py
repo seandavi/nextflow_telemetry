@@ -10,7 +10,11 @@ to exercise the actual Popen path without faking it.
 from __future__ import annotations
 
 import json
+import os
 import re
+import signal
+import threading
+import time
 from pathlib import Path
 from urllib.parse import parse_qs
 
@@ -53,6 +57,144 @@ def _captured_event_types(route: respx.Route) -> list[str]:
 def telemetry_base() -> str:
     """API-base URL passed to --telemetry-url. Mirrors ClientConfig.server_url."""
     return "http://telemetry.test/api"
+
+
+@pytest.fixture
+def fast_exit(monkeypatch) -> None:
+    """Shrink the wrapper_exited limits: 1 s in all, the last 0.4 s without logs."""
+    monkeypatch.setattr(run_wrapper, "_EXIT_TOTAL_SECONDS", 1.0)
+    monkeypatch.setattr(run_wrapper, "_EXIT_NO_LOGS_SECONDS", 0.4)
+    monkeypatch.setattr(run_wrapper, "_EXIT_RETRY_DELAY_FIRST", 0.01)
+    monkeypatch.setattr(run_wrapper, "_EXIT_RETRY_DELAY_MAX", 0.1)
+
+
+def _exit_with(base: str, answer, cmd: tuple[str, ...] = ("sh", "-c", "echo hi; exit 3")) -> tuple[int, list[dict]]:
+    """Run *cmd* under the wrapper and return its exit code and the wrapper_exited requests.
+
+    *answer(n, has_logs)* gives the response to the n-th of them, or raises.
+    """
+    exits: list[dict] = []
+
+    def respond(request: httpx.Request) -> httpx.Response:
+        body = request.read()
+        if b"wrapper_exited" not in body:
+            return httpx.Response(201, json={})
+        exits.append({"body": body, "logs": b'name="wrapper_output_log"' in body})
+        return answer(len(exits), exits[-1]["logs"])
+
+    with respx.mock(base_url=base) as rx:
+        rx.post("/runs/r-exit/event").mock(side_effect=respond)
+        rc = run_wrapper.main([
+            "--run-name", "r-exit", "--telemetry-url", base, "--heartbeat-seconds", "0", "--", *cmd,
+        ])
+    return rc, exits
+
+
+NO_SUCH_COMMAND = ("/this/binary/definitely/does/not/exist",)
+
+
+@pytest.mark.parametrize("cmd, exit_code", [
+    (("sh", "-c", "echo hi; exit 3"), 3),
+    (NO_SUCH_COMMAND, 127),
+], ids=["nextflow-exited", "nextflow-not-started"])
+@pytest.mark.parametrize("failure", [
+    httpx.ConnectError("refused"),
+    httpx.ReadTimeout("slow"),
+    httpx.RemoteProtocolError("server disconnected"),
+    httpx.Response(429),
+    httpx.Response(500),
+    httpx.Response(503),
+], ids=lambda f: str(getattr(f, "status_code", type(f).__name__)))
+def test_exit_event_is_retried_with_its_logs(tmp_path, telemetry_base, monkeypatch, fast_exit, failure, cmd, exit_code):
+    monkeypatch.chdir(tmp_path)
+
+    def answer(n, has_logs):
+        if n > 2:
+            return httpx.Response(201, json={})
+        if isinstance(failure, Exception):
+            raise failure
+        return failure
+
+    rc, exits = _exit_with(telemetry_base, answer, cmd)
+
+    assert rc == exit_code
+    assert [e["logs"] for e in exits] == [True, True, True]
+    assert all(f'"exit_code": {exit_code}'.encode() in e["body"] for e in exits)
+
+
+@pytest.mark.parametrize("status", [400, 404, 422])
+def test_exit_event_is_not_retried_when_rejected(tmp_path, telemetry_base, monkeypatch, fast_exit, status):
+    monkeypatch.chdir(tmp_path)
+    rc, exits = _exit_with(telemetry_base, lambda n, has_logs: httpx.Response(status))
+    assert rc == 3
+    assert len(exits) == 1
+
+
+def test_exit_event_too_large_is_sent_again_without_logs(tmp_path, telemetry_base, monkeypatch, fast_exit):
+    monkeypatch.chdir(tmp_path)
+    rc, exits = _exit_with(telemetry_base, lambda n, has_logs: httpx.Response(413 if has_logs else 201))
+    assert rc == 3
+    assert [e["logs"] for e in exits] == [True, False]
+
+
+def test_exit_event_drops_its_logs_when_the_upload_keeps_failing(tmp_path, telemetry_base, monkeypatch, fast_exit):
+    monkeypatch.chdir(tmp_path)
+    rc, exits = _exit_with(telemetry_base, lambda n, has_logs: httpx.Response(500 if has_logs else 201))
+    assert rc == 3
+    logs = [e["logs"] for e in exits]
+    assert len(logs) > 2 and all(logs[:-1]) and not logs[-1]
+
+
+def test_exit_event_limit_covers_requests_that_never_return(tmp_path, telemetry_base, monkeypatch, fast_exit, capsys):
+    monkeypatch.chdir(tmp_path)
+    release = threading.Event()
+
+    def answer(n, has_logs):
+        release.wait(20)
+        return httpx.Response(201, json={})
+
+    start = time.monotonic()
+    try:
+        rc, exits = _exit_with(telemetry_base, answer)
+    finally:
+        release.set()
+    assert rc == 3
+    assert time.monotonic() - start < 10
+    assert [e["logs"] for e in exits] == [True, False]
+    assert "giving up on wrapper_exited" in capsys.readouterr().err
+
+
+@pytest.mark.parametrize("cmd, exit_code", [
+    (("sh", "-c", "echo hi; exit 3"), 3),
+    (NO_SUCH_COMMAND, 127),
+], ids=["nextflow-exited", "nextflow-not-started"])
+def test_sigterm_does_not_stop_the_exit_event(tmp_path, telemetry_base, monkeypatch, fast_exit, cmd, exit_code):
+    monkeypatch.chdir(tmp_path)
+
+    # If the wrapper restored this handler too early, the signal would end up here.
+    leaked: list[int] = []
+
+    def handler(signum, _frame):
+        leaked.append(signum)
+
+    def answer(n, has_logs):
+        os.kill(os.getpid(), signal.SIGTERM)
+        return httpx.Response(503 if n == 1 else 201)
+
+    previous = signal.signal(signal.SIGTERM, handler)
+    try:
+        rc, exits = _exit_with(telemetry_base, answer, cmd)
+        assert signal.getsignal(signal.SIGTERM) is handler
+    finally:
+        signal.signal(signal.SIGTERM, previous)
+    assert rc == exit_code
+    assert len(exits) == 2
+    assert leaked == []
+
+
+def test_exit_event_limit_fits_the_walltime_warning():
+    """USR1 comes 600 s before the kill (templates/submit_slurm.sh.j2)."""
+    assert run_wrapper._EXIT_NO_LOGS_SECONDS < run_wrapper._EXIT_TOTAL_SECONDS <= 180
 
 
 def test_event_sequence_for_successful_run(tmp_path, telemetry_base, monkeypatch):
@@ -265,7 +407,7 @@ def test_missing_nextflow_log_omits_attachment(tmp_path, telemetry_base, monkeyp
     assert 'name="nextflow_log"' not in last_body
 
 
-def test_telemetry_post_failure_does_not_fail_the_run(tmp_path, telemetry_base, monkeypatch):
+def test_telemetry_post_failure_does_not_fail_the_run(tmp_path, telemetry_base, monkeypatch, fast_exit):
     """A 500 from the server (or any HTTP error) must not propagate to the wrapper exit code."""
     monkeypatch.chdir(tmp_path)
 

@@ -13,6 +13,8 @@ Event sequence per run:
 
 Telemetry POSTs are best-effort; any failure is logged to stderr and
 swallowed. The wrapper must never fail a run because of instrumentation.
+Only wrapper_exited is retried, for up to 3 minutes: it closes the run, and
+without it the server waits for the liveness timeout and never gets the log (#558).
 """
 from __future__ import annotations
 
@@ -38,6 +40,14 @@ from . import shutdown_watchdog
 _HEARTBEAT_SECONDS_DEFAULT = 60
 _LOG_UPLOAD_TIMEOUT = 60
 _EVENT_POST_TIMEOUT = 10
+# Limit on everything wrapper_exited may take: requests, waits and the last try
+# without logs. It has to fit in the 10 minutes between the submit template's USR1
+# and the walltime kill, next to Nextflow's shutdown and the removal of the run directory.
+_EXIT_TOTAL_SECONDS = 180.0
+# The part of that limit kept for sending the event without its logs.
+_EXIT_NO_LOGS_SECONDS = 20.0
+_EXIT_RETRY_DELAY_FIRST = 2.0
+_EXIT_RETRY_DELAY_MAX = 30.0
 # Server caps at 4 MB; keep some headroom for multipart overhead.
 _WRAPPER_LOG_MAX_CHARS = 3 * 1024 * 1024
 
@@ -46,15 +56,8 @@ def _now_iso() -> str:
     return datetime.now(timezone.utc).isoformat()
 
 
-def _post_event(
-    client: httpx.Client | None,
-    run_name: str,
-    body: dict,
-    files: dict | None = None,
-    *,
-    timeout: int = _EVENT_POST_TIMEOUT,
-) -> None:
-    """POST a run-lifecycle event. Errors are logged and swallowed.
+def _post_event(client: httpx.Client | None, run_name: str, body: dict) -> None:
+    """POST a run-lifecycle event once. Errors are logged and swallowed.
 
     Logs both transport-level failures (network down, timeout) and HTTP-level
     failures (4xx/5xx). httpx does not raise on non-2xx responses, so a
@@ -71,30 +74,112 @@ def _post_event(
     """
     if client is None:
         return
-    event_type = body.get("type", "<unknown>")
+    outcome = _send(client, run_name, body, None, _EVENT_POST_TIMEOUT)
+    if not _delivered(outcome):
+        _log_failure(body, outcome)
+
+
+def _send(
+    client: httpx.Client, run_name: str, body: dict, files: dict | None, timeout: float,
+) -> httpx.Response | Exception:
     try:
-        response = client.post(
+        return client.post(
             f"runs/{run_name}/event",
             data={"event": json.dumps(body)},
             files=files,
             timeout=timeout,
         )
     except Exception as e:
-        print(
-            f"[run_wrapper] telemetry POST {event_type} failed: {e}",
-            file=sys.stderr,
-            flush=True,
-        )
-        return
-    if not response.is_success:
+        return e
+
+
+def _delivered(outcome: httpx.Response | Exception) -> bool:
+    return isinstance(outcome, httpx.Response) and outcome.is_success
+
+
+def _log_failure(body: dict, outcome: httpx.Response | Exception) -> None:
+    event_type = body.get("type", "<unknown>")
+    if isinstance(outcome, httpx.Response):
         # Truncate body so a stray HTML error page doesn't flood the log.
-        body_preview = response.text[:500].replace("\n", " ")
-        print(
-            f"[run_wrapper] telemetry POST {event_type} returned "
-            f"{response.status_code}: {body_preview}",
-            file=sys.stderr,
-            flush=True,
-        )
+        body_preview = outcome.text[:500].replace("\n", " ")
+        message = f"returned {outcome.status_code}: {body_preview}"
+    else:
+        message = f"failed: {outcome or type(outcome).__name__}"
+    print(f"[run_wrapper] telemetry POST {event_type} {message}", file=sys.stderr, flush=True)
+
+
+def _send_within(
+    seconds: float, client: httpx.Client, run_name: str, body: dict, files: dict | None, timeout: float,
+) -> httpx.Response | Exception:
+    """`_send`, but give up waiting after *seconds*.
+
+    httpx timeouts apply to each connect, read and write, not to the request as a
+    whole, and not to a DNS lookup. So the request runs in a daemon thread, which is
+    left behind when time is up. If it still arrives, the server sees a repeat.
+    """
+    outcomes: list[httpx.Response | Exception] = []
+    thread = threading.Thread(
+        target=lambda: outcomes.append(_send(client, run_name, body, files, timeout)),
+        daemon=True, name="nf-exit-post",
+    )
+    try:
+        thread.start()
+    except RuntimeError as e:  # can't start new thread
+        return e
+    thread.join(timeout=seconds)
+    return outcomes[0] if outcomes else httpx.TimeoutException(f"no answer within {seconds:.0f}s")
+
+
+def _worth_retrying(outcome: httpx.Response | Exception) -> bool:
+    if isinstance(outcome, httpx.Response):
+        return outcome.status_code == 429 or outcome.status_code >= 500
+    return isinstance(
+        outcome,
+        (httpx.TimeoutException, httpx.NetworkError, httpx.RemoteProtocolError, httpx.ProxyError),
+    )
+
+
+def _post_exit_event(
+    client: httpx.Client | None, run_name: str, body: dict, files: dict | None,
+) -> None:
+    """POST wrapper_exited, retrying until it arrives or _EXIT_TOTAL_SECONDS are over.
+
+    The logs are dropped when the server finds them too large (413) and for the last
+    _EXIT_NO_LOGS_SECONDS: closing the run matters more. A repeat of an event that did
+    arrive changes nothing on the server (contract/test_wrapper.py).
+    """
+    if client is None:
+        return
+    deadline = time.monotonic() + _EXIT_TOTAL_SECONDS
+    delay = _EXIT_RETRY_DELAY_FIRST
+
+    def seconds_left() -> float:
+        return deadline - time.monotonic() - (_EXIT_NO_LOGS_SECONDS if files else 0)
+
+    while True:
+        left = seconds_left()
+        if left <= 0 and files:
+            print("[run_wrapper] sending wrapper_exited without logs", file=sys.stderr, flush=True)
+            files, delay = None, _EXIT_RETRY_DELAY_FIRST
+            continue
+        if left <= 0:
+            break
+        timeout = min(left, _LOG_UPLOAD_TIMEOUT if files else _EVENT_POST_TIMEOUT)
+        outcome = _send_within(left, client, run_name, body, files, timeout)
+        if _delivered(outcome):
+            return
+        _log_failure(body, outcome)
+        if files and isinstance(outcome, httpx.Response) and outcome.status_code == 413:
+            files = None
+            continue
+        if not _worth_retrying(outcome):
+            return
+        left = seconds_left()
+        if not files and delay >= left:
+            break
+        time.sleep(max(0.0, min(delay, left)))
+        delay = min(delay * 2, _EXIT_RETRY_DELAY_MAX)
+    print("[run_wrapper] giving up on wrapper_exited", file=sys.stderr, flush=True)
 
 
 def _wait_seconds_from_slurm() -> int | None:
@@ -367,6 +452,7 @@ def main(argv: list[str] | None = None) -> int:
     orig_stdout, orig_stderr = sys.stdout, sys.stderr
     sys.stdout = _TeeWriter(orig_stdout, capture)
     sys.stderr = _TeeWriter(orig_stderr, capture)
+    prev_term = signal.getsignal(signal.SIGTERM)
 
     try:
         host = _hostname()
@@ -421,7 +507,8 @@ def main(argv: list[str] | None = None) -> int:
                 f"({args.nextflow_cmd[0]!r}): {e}",
                 file=sys.stderr, flush=True,
             )
-            _post_event(
+            signal.signal(signal.SIGTERM, signal.SIG_IGN)  # restored in `finally`
+            _post_exit_event(
                 client, args.run_name,
                 {
                     "type": "wrapper_exited",
@@ -430,7 +517,6 @@ def main(argv: list[str] | None = None) -> int:
                     "duration_seconds": int(time.time() - start_ts),
                 },
                 files=_wrapper_log_files(capture),
-                timeout=_LOG_UPLOAD_TIMEOUT,
             )
             return exec_exit_code
 
@@ -444,14 +530,16 @@ def main(argv: list[str] | None = None) -> int:
         # before SIGKILL hits. We capture the previous handlers so we can
         # restore them in `finally` — main() must not leave process-wide
         # signal state mutated for callers (which matters for tests that
-        # invoke main() repeatedly in the same interpreter).
+        # invoke main() repeatedly in the same interpreter). The SIGTERM one
+        # stays until wrapper_exited is sent: once nextflow is gone it does
+        # nothing, so a late SIGTERM can't cut the retries short.
         def _forward_signal(signum, _frame):
             try:
                 proc.send_signal(signum)
             except ProcessLookupError:
                 pass
 
-        prev_term = signal.signal(signal.SIGTERM, _forward_signal)
+        signal.signal(signal.SIGTERM, _forward_signal)
         prev_int = signal.signal(signal.SIGINT, _forward_signal)
 
         # 4. wait for nextflow to finish (any exit code is fine), or end it
@@ -473,8 +561,7 @@ def main(argv: list[str] | None = None) -> int:
             )
             exit_code = (128 - raw_exit) if raw_exit < 0 else raw_exit
         finally:
-            # Restore signal handlers so main() leaves no global side-effects.
-            signal.signal(signal.SIGTERM, prev_term)
+            # From here on Ctrl-C ends the wrapper again.
             signal.signal(signal.SIGINT, prev_int)
             # Drain the capture reader before tearing down anything — once
             # proc has exited the pipe will EOF promptly, so this is a
@@ -495,7 +582,7 @@ def main(argv: list[str] | None = None) -> int:
             files = files or {}
             files["nextflow_log"] = (".nextflow.log", log_bytes, "text/plain")
 
-        _post_event(
+        _post_exit_event(
             client, args.run_name,
             {
                 "type": "wrapper_exited",
@@ -504,7 +591,6 @@ def main(argv: list[str] | None = None) -> int:
                 "duration_seconds": duration,
             },
             files=files,
-            timeout=_LOG_UPLOAD_TIMEOUT,
         )
 
         return exit_code
@@ -515,6 +601,7 @@ def main(argv: list[str] | None = None) -> int:
         sys.stderr = orig_stderr
         if client is not None:
             client.close()
+        signal.signal(signal.SIGTERM, prev_term)
 
 
 def _wrapper_log_files(capture: _CaptureBuffer) -> dict | None:
