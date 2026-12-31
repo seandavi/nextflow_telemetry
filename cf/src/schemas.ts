@@ -633,3 +633,17 @@ export const DeadLetterList = z.object({
 
 export const RequeuedDeadLetter = z.object({ requeued: z.number().int() });
 export const RerunCompleted = z.object({ requeued: z.array(z.number().int()) });
+
+export const OpenBreakerRequest = z.strictObject({ reason: z.string().nullish() });
+/** Worker only, so not in contract/schemas.py: the Python service has no breaker (#560). */
+export const Breaker = z.looseObject({
+  cluster: z.string(),
+  state: z.enum(["closed", "open", "held"]).describe("open: failed launches, probed until one launches; held: opened by an admin, who must close it"),
+  failed_launches: z.number().int().describe("Failed launches in a row"),
+  wait_seconds: z.number().int().nullable().describe("Current wait before a probe; doubles each time a probe doesn't launch"),
+  opened_at: isoNull.describe("When it last opened, also after it has closed"),
+  probe_at: isoNull.describe("When the next one-sample probe may be claimed"),
+  probe_run: z.string().nullable().describe("The probe in flight"),
+  reason: z.string().nullable().describe("Why it last opened"),
+  updated_at: iso,
+});

@@ -76,7 +76,7 @@ async function store(c: Context<AppEnv>): Promise<ControlStore> {
 // dispatch
 // ====================================================================
 
-api.post("/dispatch/batch", describeRoute({ summary: "Claim a batch of pending jobs and mint a run", tags: ["dispatch"], requestBody: { content: { "application/json": { schema: resolver(S.ClaimRequest) } } }, responses: { "200": { description: "OK", content: { "application/json": { schema: resolver(S.ClaimedBatch) } } }, "204": { description: "Nothing pending for the requested workflows" } } }), async (c) => {
+api.post("/dispatch/batch", describeRoute({ summary: "Claim a batch of pending jobs and mint a run", tags: ["dispatch"], requestBody: { content: { "application/json": { schema: resolver(S.ClaimRequest) } } }, responses: { "200": { description: "OK", content: { "application/json": { schema: resolver(S.ClaimedBatch) } } }, "204": { description: "Nothing pending for the requested workflows, or the cluster's circuit breaker is open (then X-Claim-Refused says why)" } } }), async (c) => {
   const body = await json(c);
   const limit = clamp(num(body.limit, 50), 1, 500);
   // Split comma-joined ids the way dispatchability does, so a daemon sending
@@ -84,11 +84,12 @@ api.post("/dispatch/batch", describeRoute({ summary: "Claim a batch of pending j
   const workflowIds = body.workflow_id == null ? null : ([] as string[]).concat(body.workflow_id)
     .flatMap((x) => String(x).split(",")).map((x) => x.trim()).filter(Boolean);
 
-  const batch = await (await store(c)).claimBatch(limit, workflowIds?.length ? workflowIds : null, body.workflow_version || null, {
+  const { batch, refused } = await (await store(c)).claimBatch(limit, workflowIds?.length ? workflowIds : null, body.workflow_version || null, {
     // Blank or malformed is unknown, never a refused claim (#559).
     cluster: pgText(body.cluster)?.trim() || null,
     agent_id: pgText(body.agent_id)?.trim() || null,
   });
+  if (refused !== null) c.header("X-Claim-Refused", refused);
   if (!batch) return c.body(null, 204);
   return c.json(batch);
 });
@@ -794,6 +795,23 @@ api.post("/admin/export", describeRoute({
   // Written last: its presence means the export is complete.
   await c.env.STORE.put(`${prefix}/manifest.json`, JSON.stringify(manifest, null, 2));
   return c.json(manifest);
+});
+
+// Circuit breaker per cluster (#560). A cluster is known once a claim has named it.
+const unknownCluster = (c: Context<AppEnv>) => c.json({ detail: `No claim has named cluster '${c.req.param("cluster")}'` }, 404);
+
+api.get("/admin/breakers", describeRoute({ summary: "Circuit breaker of every cluster that has claimed by name", tags: ["admin"], responses: { "200": { description: "OK", content: { "application/json": { schema: resolver(z.array(S.Breaker)) } } } } }), async (c) => c.json(await (await store(c)).listBreakers()));
+
+api.post("/admin/breakers/:cluster/open", describeRoute({ summary: "Stop a cluster's claims until an admin closes the breaker; its runs in flight go on", tags: ["admin"], requestBody: { content: { "application/json": { schema: resolver(S.OpenBreakerRequest) } } }, responses: { "200": { description: "OK", content: { "application/json": { schema: resolver(S.Breaker) } } }, "404": { description: "No claim has named this cluster" }, "422": { description: "Malformed body" } } }), async (c) => {
+  const parsed = S.OpenBreakerRequest.safeParse(await jsonOrEmpty(c).catch(() => null));
+  if (!parsed.success) return c.json({ detail: "body must be empty or {\"reason\": string}" }, 422);
+  const row = await (await store(c)).holdBreaker(c.req.param("cluster"), pgText(parsed.data.reason)?.trim() || null);
+  return row ? c.json(row) : unknownCluster(c);
+});
+
+api.post("/admin/breakers/:cluster/close", describeRoute({ summary: "Let a cluster claim again now", tags: ["admin"], responses: { "200": { description: "OK", content: { "application/json": { schema: resolver(S.Breaker) } } }, "404": { description: "No claim has named this cluster" } } }), async (c) => {
+  const row = await (await store(c)).closeBreaker(c.req.param("cluster"));
+  return row ? c.json(row) : unknownCluster(c);
 });
 
 api.get("/admin/dispatchability", describeRoute({ summary: "Pending work no active daemon can claim", tags: ["admin"], responses: { "200": { description: "OK" } } }), async (c) => c.json(await (await store(c)).dispatchability()));

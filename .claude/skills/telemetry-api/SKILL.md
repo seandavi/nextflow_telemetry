@@ -45,6 +45,9 @@ Path = base + `/api` + router-prefix + route.
 - `POST /job-priority` — set the claim priority of a collection's pending jobs
 - `POST /expire-stale-runs?older_than_hours=2.0` — close zombie runs, sweep their jobs
 - `POST /close-run` — close a single run by name
+- `GET  /breakers` — circuit breaker per cluster: `closed`, `open` (failed launches; probed) or `held` (by an admin)
+- `POST /breakers/{cluster}/open` — stop a cluster's claims until it is closed; optional `{"reason":"…"}`
+- `POST /breakers/{cluster}/close` — let it claim again now
 
 ### runs (`/api/runs`)
 - `GET  /` — list runs newest-first, each with derived `classification`,

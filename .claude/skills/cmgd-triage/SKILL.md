@@ -23,6 +23,7 @@ API=https://nf-telemetry.seandavi.workers.dev
 curl -s "$API/api/workflows?status=active" | python3 -m json.tool     # which pk is live
 curl -s "$API/api/workflows/<pk>/job-summary" | python3 -m json.tool  # counts
 curl -s "$API/api/admin/dispatchability" | python3 -m json.tool       # is it even being claimed
+curl -s "$API/api/admin/breakers" | python3 -m json.tool             # is a cluster cut off after failed launches (#560)
 curl -s "$API/api/runs/?limit=80" | python3 -c 'import sys,json;from collections import Counter;r=json.load(sys.stdin);print(Counter(x["classification"] for x in r))'
 ```
 
@@ -38,7 +39,7 @@ signal-vs-noise rules below, prints a report, and exits `0`=GREEN / `1`=ATTENTIO
 (a regression signal fired) / `2`=API unreachable — the natural hook for an LLM
 deep-dive. Stdlib only. Beyond the API sweep it reports every active registration's
 completions per 6h and ETA, live runs older than 18h, failed or expired runs by cluster
-in the newest 50, and, with one read-only ssh
+in the newest 50, circuit breakers (flag: any not closed), and, with one read-only ssh
 per cluster (`--clusters`, `--no-ssh` to skip), queue waits (flag: 24h median over
 60 min) and each live run's `.nextflow.log`: more MARK_COMPLETE lines than the
 server has completed = lost weblog events (#350), log idle over 60 min = possible
@@ -189,6 +190,7 @@ API=https://nf-telemetry.seandavi.workers.dev
 curl -s -X POST "$API/api/admin/requeue-dead-letter"             # DLQ → pending
 curl -s -X POST "$API/api/admin/expire-stale-runs?older_than_hours=2"  # close zombies, sweep
 curl -s -X POST "$API/api/admin/reset-running"                   # last resort: running → pending
+curl -s -X POST "$API/api/admin/breakers/<cluster>/close"        # cluster fixed: claim now, don't wait for the probe
 ```
 After requeue/reset, run `reconcile-jobs` is NOT needed (jobs already exist); the
 daemon will reclaim on its next poll. Confirm via job-summary.

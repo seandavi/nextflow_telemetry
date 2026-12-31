@@ -1,0 +1,300 @@
+/**
+ * Circuit breaker per cluster and free returns for failed launches (#560). Runs go through the
+ * HTTP routes as the daemon and the wrapper call them; only waits are moved with SQL.
+ */
+import { env } from "cloudflare:test";
+import { beforeEach, describe, expect, it } from "vitest";
+import { ControlStore, deadlinePolicy } from "../src/control-store";
+import { connect } from "../src/db";
+import { get, post, resetDb, runEvent, sql, weblog } from "./support";
+
+const MAX_RETRIES = 3;
+
+async function seed(samples: number) {
+  await post("/api/workflows", {
+    workflow_id: "cmgd", version: "1", repository_url: "https://example.org/wf", revision: "main", max_retries: MAX_RETRIES,
+  });
+  for (let i = 0; i < samples; i++) {
+    await post("/api/samples", { sample_id: `s${i}`, ncbi_accession: `SRR9${String(i).padStart(5, "0")}` });
+  }
+  await post("/api/admin/reconcile-jobs", {});
+}
+
+const claimRaw = (cluster: string | null, limit = 50) =>
+  post("/api/dispatch/batch", { limit, ...(cluster === null ? {} : { cluster }) });
+
+/** A run that got its batch and whose wrapper is up. */
+async function launch(cluster: string | null, limit = 50): Promise<{ run_name: string; jobs: any[] }> {
+  const res = await claimRaw(cluster, limit);
+  expect(res.status).toBe(200);
+  const batch = (await res.json()) as any;
+  await post("/api/dispatch/submitted", { run_name: batch.run_name });
+  await runEvent(batch.run_name, { type: "wrapper_started" });
+  return batch;
+}
+const exit = (runName: string, exit_code: number, duration_seconds: number | null = 5) =>
+  runEvent(runName, { type: "wrapper_exited", exit_code, duration_seconds });
+
+async function failLaunch(cluster: string | null, limit = 50): Promise<string> {
+  const { run_name } = await launch(cluster, limit);
+  await exit(run_name, 1);
+  return run_name;
+}
+
+const breaker = async (cluster = "alpine") =>
+  (((await (await get("/api/admin/breakers")).json()) as any[]).find((b) => b.cluster === cluster));
+const refusal = async (cluster = "alpine") => {
+  const res = await claimRaw(cluster);
+  expect(res.status).toBe(204);
+  return res.headers.get("X-Claim-Refused");
+};
+const endWait = (cluster = "alpine") => sql(`update cluster_breakers set probe_at = now() where cluster = $1`, [cluster]);
+const jobs = () => sql(`select status, retry_count, launch_failures from jobs order by id`);
+const wait = async (cluster = "alpine") =>
+  Math.round((await sql(`select extract(epoch from probe_at - updated_at)::float8 as s from cluster_breakers where cluster = $1`, [cluster]))[0].s);
+
+/** Two failed launches and a finished wait: the next claim is a probe. */
+async function openAndWait() {
+  await failLaunch("alpine", 1);
+  await failLaunch("alpine", 1);
+  await endWait();
+}
+
+beforeEach(resetDb);
+
+describe("failed launches", () => {
+  it("use no retry three times per job, then do", async () => {
+    await seed(1);
+    for (let i = 1; i <= 3; i++) {
+      await failLaunch("alpine");
+      await post("/api/admin/breakers/alpine/close", {});
+      expect(await jobs()).toEqual([{ status: "pending", retry_count: 0, launch_failures: i }]);
+    }
+    await failLaunch("alpine");
+    expect(await jobs()).toEqual([{ status: "pending", retry_count: 1, launch_failures: 3 }]);
+  });
+
+  it("still end in dead letter when the sample is what breaks the launch, and a requeue starts the count again", async () => {
+    await seed(1);
+    for (let i = 0; i < 3 + MAX_RETRIES + 1; i++) {
+      await failLaunch("alpine");
+      await post("/api/admin/breakers/alpine/close", {});
+    }
+    expect((await jobs())[0]).toMatchObject({ status: "failed", launch_failures: 3 });
+    expect(await sql(`select reason from dead_letter`)).toEqual([{ reason: "wrapper exited 1" }]);
+    await post("/api/admin/requeue-dead-letter", {});
+    expect(await jobs()).toEqual([{ status: "pending", retry_count: 0, launch_failures: 0 }]);
+  });
+
+  it.each([
+    ["Nextflow sent `started`", async (r: string) => { await weblog(r, "started"); await exit(r, 1); }],
+    ["a task event arrived", async (r: string) => {
+      await weblog(r, "process_submitted", { trace: { task_id: 1, process: "p", status: "SUBMITTED" } });
+      await exit(r, 1);
+    }],
+    ["the wrapper ran over 10 minutes", (r: string) => exit(r, 1, 601)],
+    ["the wrapper gave no duration", (r: string) => exit(r, 1, null)],
+    ["Nextflow reported the failure", async (r: string) => {
+      await weblog(r, "completed", { metadata: { workflow: { success: false, errorMessage: "x" } } });
+      await exit(r, 1);
+    }],
+  ])("are not assumed when %s: the retry is used and the breaker doesn't count it", async (_, end) => {
+    await seed(1);
+    const { run_name } = await launch("alpine");
+    await end(run_name);
+    expect(await jobs()).toEqual([{ status: "pending", retry_count: 1, launch_failures: 0 }]);
+    expect(await breaker()).toMatchObject({ state: "closed", failed_launches: 0 });
+  });
+
+  it("count up to and including 10 minutes", async () => {
+    await seed(1);
+    await exit((await launch("alpine")).run_name, 1, 600);
+    expect(await breaker()).toMatchObject({ failed_launches: 1 });
+  });
+
+  it("of a client that sends no cluster use a retry and open nothing", async () => {
+    await seed(1);
+    for (let i = 0; i < 3; i++) await failLaunch(null);
+    expect(await jobs()).toEqual([{ status: "pending", retry_count: 3, launch_failures: 0 }]);
+    expect(await (await get("/api/admin/breakers")).json()).toEqual([]);
+  });
+
+  it("are counted once when the wrapper repeats its exit event", async () => {
+    await seed(1);
+    const run = await failLaunch("alpine");
+    await exit(run, 1);
+    expect(await breaker()).toMatchObject({ state: "closed", failed_launches: 1 });
+    expect(await jobs()).toEqual([{ status: "pending", retry_count: 0, launch_failures: 1 }]);
+  });
+});
+
+describe("breaker", () => {
+  it("opens after two failed launches in a row, for that cluster only, and says why", async () => {
+    await seed(4);
+    await failLaunch("alpine");
+    expect(await breaker()).toMatchObject({ state: "closed", failed_launches: 1 });
+    const second = await failLaunch("alpine");
+    expect(await breaker()).toMatchObject({
+      state: "open", failed_launches: 2, wait_seconds: 1800, probe_run: null, reason: `run ${second}: wrapper exited 1`,
+    });
+    expect(await wait()).toBe(1800);
+    expect(await refusal()).toContain("next probe at");
+    expect((await claimRaw("anvil", 1)).status).toBe(200);
+    expect((await claimRaw(null, 1)).status).toBe(200);
+  });
+
+  it("starts the count again after a launch", async () => {
+    await seed(1);
+    await failLaunch("alpine");
+    const { run_name } = await launch("alpine");
+    await weblog(run_name, "started");
+    await exit(run_name, 1);
+    await failLaunch("alpine");
+    expect(await breaker()).toMatchObject({ state: "closed", failed_launches: 1 });
+  });
+
+  it("probes with one sample, one probe at a time, and closes when it launches", async () => {
+    await seed(5);
+    await openAndWait();
+    const probe = await launch("alpine", 50);
+    expect(probe.jobs).toHaveLength(1);
+    expect(await refusal()).toBe(`circuit breaker open: waiting for probe ${probe.run_name}`);
+    await weblog(probe.run_name, "started");
+    expect(await breaker()).toMatchObject({ state: "closed", failed_launches: 0, wait_seconds: null, probe_run: null });
+    expect((await launch("alpine", 50)).jobs).toHaveLength(4);
+  });
+
+  it("closes on a probe's task event when `started` was lost", async () => {
+    await seed(2);
+    await openAndWait();
+    const probe = await launch("alpine");
+    await weblog(probe.run_name, "process_submitted", { trace: { task_id: 1, process: "p", status: "SUBMITTED" } });
+    expect(await breaker()).toMatchObject({ state: "closed" });
+  });
+
+  it("stays open on a task event of a run that launched before it opened, and closes when a queued one launches", async () => {
+    await seed(4);
+    const old = await launch("alpine", 1);
+    await weblog(old.run_name, "started");
+    const queued = await launch("alpine", 1);
+    await failLaunch("alpine", 1);
+    await failLaunch("alpine", 1);
+    await weblog(old.run_name, "process_submitted", { trace: { task_id: 1, process: "p", status: "SUBMITTED" } });
+    await exit(old.run_name, 0, 9000);
+    expect(await breaker()).toMatchObject({ state: "open" });
+    await weblog(queued.run_name, "started");
+    expect(await breaker()).toMatchObject({ state: "closed" });
+  });
+
+  it("doubles the wait after each failed probe, up to 4 hours", async () => {
+    await seed(20);
+    await openAndWait();
+    for (const s of [3600, 7200, 14400, 14400]) {
+      const probe = await failLaunch("alpine");
+      expect(await breaker()).toMatchObject({ state: "open", wait_seconds: s, probe_run: null, reason: `probe ${probe}: wrapper exited 1` });
+      expect(await wait()).toBe(s);
+      await endWait();
+    }
+  });
+
+  it("doubles the wait only for the probe, not for runs claimed before it opened", async () => {
+    await seed(3);
+    const runs = [await launch("alpine", 1), await launch("alpine", 1), await launch("alpine", 1)];
+    for (const r of runs) await exit(r.run_name, 1);
+    expect(await breaker()).toMatchObject({ state: "open", wait_seconds: 1800, failed_launches: 3 });
+    expect((await jobs()).every((j) => j.retry_count === 0)).toBe(true);
+  });
+
+  it("doubles the wait when the probe's claim expires or its wrapper goes silent", async () => {
+    await seed(3);
+    const client = await connect(env);
+    try {
+      const store = new ControlStore(client, deadlinePolicy(env));
+      await sql(`insert into deadline_sweep (id, last_swept_at) values (1, now())`);
+      await openAndWait();
+      const claimed = (await (await claimRaw("alpine")).json()) as any;
+      await sql(`update runs set claim_expires_at = now() where run_name = $1`, [claimed.run_name]);
+      expect((await store.sweepDeadlines()).expired_claims).toBe(1);
+      expect(await breaker()).toMatchObject({ state: "open", wait_seconds: 3600, probe_run: null, failed_launches: 2 });
+      await endWait();
+      const silent = await launch("alpine");
+      await sql(`update runs set liveness_deadline = now() where run_name = $1`, [silent.run_name]);
+      expect((await store.sweepDeadlines()).liveness_failures).toBe(1);
+      expect(await breaker()).toMatchObject({ state: "open", wait_seconds: 7200, probe_run: null });
+    } finally {
+      await client.end();
+    }
+  });
+
+  it("probes with a job that hasn't failed to launch, before one with a higher priority that has", async () => {
+    await seed(2);
+    await sql(`update jobs set priority = 5 where sample_id = 's0'`);
+    await openAndWait(); // both launches took s0
+    await launch("alpine");
+    expect(await sql(`select sample_id from jobs where status = 'submitted'`)).toEqual([{ sample_id: "s1" }]);
+  });
+
+  it("stays ready to probe when nothing is pending", async () => {
+    await seed(1);
+    await openAndWait();
+    await sql(`update jobs set status = 'completed', completed_at = now(), run_name = (select min(run_name) from runs)`);
+    expect(await refusal()).toBeNull();
+    expect(await breaker()).toMatchObject({ state: "open", probe_run: null });
+  });
+});
+
+describe("a Nov 8-style burst", () => {
+  it("launches few runs in 12 hours and dead-letters nothing", async () => {
+    await seed(50);
+    let seconds = 0;
+    let runs = 0;
+    while (seconds < 12 * 3600) {
+      const res = await claimRaw("alpine");
+      if (res.status === 200) {
+        runs += 1;
+        const { run_name } = (await res.json()) as any;
+        await post("/api/dispatch/submitted", { run_name });
+        await exit(run_name, 1);
+      } else {
+        seconds += await wait();
+        await endWait();
+      }
+    }
+    expect(runs).toBe(7); // two full batches, then probes at 0.5, 1.5, 3.5, 7.5 and 11.5 h
+    expect((await jobs()).filter((j) => j.status !== "pending" || j.retry_count !== 0)).toEqual([]);
+    expect(await sql(`select 1 from dead_letter`)).toEqual([]);
+  }, 60_000);
+});
+
+describe("admin open and close", () => {
+  const open = (body: unknown = {}, cluster = "alpine") => post(`/api/admin/breakers/${cluster}/open`, body);
+
+  it("holds a cluster's claims until an admin closes it, whatever its runs do", async () => {
+    await seed(3);
+    const queued = await launch("alpine", 1);
+    expect(await (await open({ reason: "maintenance" })).json()).toMatchObject({ state: "held", reason: "maintenance", probe_at: null });
+    expect(await refusal()).toBe("circuit breaker held open by an admin");
+    await weblog(queued.run_name, "started");
+    expect(await breaker()).toMatchObject({ state: "held" });
+
+    expect(await (await post("/api/admin/breakers/alpine/close", {})).json()).toMatchObject({ state: "closed", failed_launches: 0 });
+    expect((await claimRaw("alpine")).status).toBe(200);
+  });
+
+  it("closes an open breaker, and takes over one with a probe in flight", async () => {
+    await seed(3);
+    await openAndWait();
+    const probe = await launch("alpine");
+    expect(await (await open()).json()).toMatchObject({ state: "held", probe_run: null });
+    await exit(probe.run_name, 1);
+    expect(await breaker()).toMatchObject({ state: "held", reason: "opened by an admin" });
+    await post("/api/admin/breakers/alpine/close", {});
+    expect((await launch("alpine")).jobs).toHaveLength(3);
+  });
+
+  it("answers 404 for a cluster no claim has named, and 422 for a bad body", async () => {
+    expect((await open({}, "alpin")).status).toBe(404);
+    expect((await post("/api/admin/breakers/alpin/close", {})).status).toBe(404);
+    expect((await open({ reason: 5 })).status).toBe(422);
+  });
+});

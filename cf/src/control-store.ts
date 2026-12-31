@@ -13,6 +13,8 @@
  * which only takes the letters of in-flight jobs: none of the three waits for such a job
  * while holding its letter. The archive locks jobs first, so it can deadlock with a requeue
  * or reset of the same retired version; Postgres then aborts one, which rolls back whole.
+ * A cluster's breaker row is locked last, except by a claim, which locks it first and then
+ * takes only a new run and jobs nobody has locked.
  *
  * All stored timestamps come from SQL `now()` (the transaction start time). The Worker's
  * clock is only used to classify rows it has just read.
@@ -48,6 +50,22 @@ const RUN_FAILED_TASKS_MAX = 200;
 const DAEMON_ACTIVE_SECONDS = 120;
 const DAEMON_PRUNE_DAYS = 7;
 const RUN_STALE_MS = 15 * 60_000;
+
+/**
+ * Circuit breaker per cluster (#560). A failed launch is a wrapper that exits non-zero this soon
+ * after starting Nextflow, with no sign from Nextflow itself. The numbers are starting points.
+ */
+const LAUNCH_FAILURE_MAX_SECONDS = 10 * 60;
+/** Failed launches one job gets back without using a retry. After that it pays, so a job that breaks launches ends in dead letter. */
+const FREE_LAUNCH_FAILURES = 3;
+const BREAKER_OPENS_AT = 2;
+const BREAKER_WAIT_SECONDS = 30 * 60;
+const BREAKER_WAIT_MAX_SECONDS = 4 * 60 * 60;
+
+/** What the end of a run says about launching on its cluster. `unknown`: it ended without the wrapper or Nextflow telling us. */
+type Launch = "launched" | "failed" | "unknown";
+
+const BREAKER_COLUMNS = `cluster, state, failed_launches, wait_seconds, opened_at, probe_at, probe_run, reason, updated_at`;
 
 const RUN_COLUMNS = `run_name, run_id, workflow_id, workflow_version, workflow_pk, revision,
   status, executor_job_id, claimed_at, submitted_at, started_at, completed_at,
@@ -106,7 +124,7 @@ const RUNNING_PROCESSES_SQL = `
 
 /** Tables /admin/reset empties, with the row counts it reports. */
 const RESET_TABLES = ["task_events", "dead_letter", "jobs", "runs", "collection_samples", "collections",
-  "readset_runs", "samples", "workflows", "daemons", "submissions", "deadline_sweep"];
+  "readset_runs", "samples", "workflows", "daemons", "submissions", "deadline_sweep", "cluster_breakers"];
 
 const round2 = (n: number) => Math.round(n * 100) / 100;
 const pct = (part: number, whole: number) => (whole ? round2((100 * part) / whole) : 0);
@@ -665,6 +683,10 @@ export class ControlStore {
    * from the pending job with the highest priority, then the oldest created_at, then the
    * lowest id, across the requested workflows (#373 departure 3). `claimant` is stored on the
    * run (#559); daemons older than that send neither field.
+   *
+   * A cluster whose breaker is open gets no batch and the reason in `refused` (#560). When its
+   * wait is over it gets one job as a probe: the one with the fewest failed launches, so a job
+   * that breaks launches itself can't keep the breaker open.
    */
   async claimBatch(
     limit: number,
@@ -673,23 +695,27 @@ export class ControlStore {
     claimant: { cluster: string | null; agent_id: string | null },
   ) {
     return tx(this.db, async () => {
+      const gate = claimant.cluster === null ? { refused: null, probe: false } : await this.breakerGate(claimant.cluster);
+      if (gate.refused !== null) return { batch: null, refused: gate.refused };
+      const none = { batch: null, refused: null };
+      const probeOrder = gate.probe ? "j.launch_failures, " : "";
       const pick = await this.first(
         `select j.workflow_pk from jobs j join workflows w on w.id = j.workflow_pk
           where j.status = 'pending' and w.status = 'active'
             and ($1::text[] is null or j.workflow_id = any($1::text[]))
             and ($2::text is null or j.workflow_version = $2)
-          order by j.priority desc, j.created_at, j.id
+          order by ${probeOrder}j.priority desc, j.created_at, j.id
           limit 1 for update of j skip locked`,
         [workflowIds?.length ? workflowIds : null, workflowVersion],
       );
-      if (!pick) return null;
+      if (!pick) return none;
       const workflowPk = pick.workflow_pk as number;
       const taken = await this.rows(
-        `select id, sample_id from jobs where status = 'pending' and workflow_pk = $1
-          order by priority desc, created_at, id limit $2 for update skip locked`,
-        [workflowPk, limit],
+        `select j.id, j.sample_id from jobs j where j.status = 'pending' and j.workflow_pk = $1
+          order by ${probeOrder}j.priority desc, j.created_at, j.id limit $2 for update skip locked`,
+        [workflowPk, gate.probe ? 1 : limit],
       );
-      if (!taken.length) return null;
+      if (!taken.length) return none;
       const wf = (await this.first(`select * from workflows where id = $1`, [workflowPk]))!;
 
       const runName = "r" + uuidv7();
@@ -702,6 +728,9 @@ export class ControlStore {
         runName,
         taken.map((t) => t.id),
       ]);
+      if (gate.probe) {
+        await this.db.query(`update cluster_breakers set probe_run = $2, updated_at = now() where cluster = $1`, [claimant.cluster, runName]);
+      }
       const samples = new Map(
         (
           await this.rows(
@@ -711,7 +740,7 @@ export class ControlStore {
         ).map((s) => [s.sample_id as string, s]),
       );
       const key = wf.sample_key === "readset_id" ? "readset_id" : "sample_id";
-      return {
+      const batch = {
         run_name: runName,
         workflow_id: wf.workflow_id,
         workflow_version: wf.version,
@@ -727,6 +756,7 @@ export class ControlStore {
           metadata: samples.get(t.sample_id)?.metadata ?? {},
         })),
       };
+      return { batch, refused: null };
     });
   }
 
@@ -765,6 +795,8 @@ export class ControlStore {
       if (trace && (event === "process_submitted" || event === "process_started" || event === "process_completed")) {
         const taskId = pgText(trace.task_id);
         if (taskId !== null) await this.insertTaskEvent(runName, event, body, trace, sampleId, taskId);
+        // A probe whose `started` was lost. Other runs launched too long ago to say anything about now.
+        await this.launched(runName, { probeOnly: true });
       }
       if (event === "completed") {
         await this.db.query(`update runs set completed_payload = $2::jsonb where run_name = $1`, [runName, pgJson(body)]);
@@ -773,9 +805,9 @@ export class ControlStore {
         if (wf.success === false) {
           const why =
             [wf.errorMessage, wf.errorReport].map(pgText).find((s) => s !== null) ?? "nextflow reported success=false";
-          await this.close(runName, "failed", why.slice(0, 1000));
+          await this.close(runName, "failed", why.slice(0, 1000), "launched");
         } else {
-          await this.close(runName, "completed", null);
+          await this.close(runName, "completed", null, "launched");
         }
       }
     });
@@ -810,7 +842,8 @@ export class ControlStore {
         case "wrapper_exited": {
           const code = pgInt(ev.exit_code);
           await this.db.query(`update runs set wrapper_exit_code = $2 where run_name = $1`, [runName, code]);
-          await this.close(runName, code === 0 ? "completed" : "failed", code === 0 ? null : `wrapper exited ${code}`);
+          const launch = code === 0 ? "launched" : await this.failedWrapperLaunch(runName, pgInt(ev.duration_seconds));
+          await this.close(runName, code === 0 ? "completed" : "failed", code === 0 ? null : `wrapper exited ${code}`, launch);
           break;
         }
       }
@@ -823,7 +856,7 @@ export class ControlStore {
     terminal: "completed" | "failed",
     reason: string | null,
   ): Promise<{ already_closed: boolean; swept: number } | null> {
-    return tx(this.db, () => this.close(runName, terminal, reason));
+    return tx(this.db, () => this.close(runName, terminal, reason, "unknown"));
   }
 
   /** Dead letters, newest first, with the job, readset and collections they belong to (Python `list_dead_letter`). */
@@ -858,7 +891,7 @@ export class ControlStore {
       );
       if (!matched.length) return 0;
       await this.db.query(
-        `update jobs set status = 'pending', retry_count = 0, run_name = null, failed_at = null, failure_reason = null
+        `update jobs set status = 'pending', retry_count = 0, launch_failures = 0, run_name = null, failed_at = null, failure_reason = null
           where id = any($1::int[]) and status = 'failed'`,
         [matched.map((m) => m.job_id)],
       );
@@ -873,7 +906,7 @@ export class ControlStore {
    */
   async rerunCompleted(jobIds: number[]): Promise<number[]> {
     const rows = await this.rows(
-      `update jobs set status = 'pending', retry_count = 0, run_name = null, completed_at = null
+      `update jobs set status = 'pending', retry_count = 0, launch_failures = 0, run_name = null, completed_at = null
         where id = any($1::int[]) and status = 'completed' returning id`,
       [jobIds],
     );
@@ -890,7 +923,7 @@ export class ControlStore {
         [workflowPk],
       );
       return this.count(
-        `update jobs set status = 'pending', run_name = null, retry_count = 0, failed_at = null, failure_reason = null
+        `update jobs set status = 'pending', run_name = null, retry_count = 0, launch_failures = 0, failed_at = null, failure_reason = null
           where workflow_pk = $1 and status in ('running', 'failed')`,
         [workflowPk],
       );
@@ -966,10 +999,10 @@ export class ControlStore {
             await this.expireClaim(runName);
             result.expired_claims += 1;
           } else if (d.submit_due) {
-            await this.close(runName, "failed", BACKSTOP_REASON);
+            await this.close(runName, "failed", BACKSTOP_REASON, "unknown");
             result.backstop_failures += 1;
           } else {
-            await this.close(runName, "failed", LIVENESS_REASON);
+            await this.close(runName, "failed", LIVENESS_REASON, "unknown");
             result.liveness_failures += 1;
           }
           // Disarm, so a no-op transition can't leave the row due on every sweep.
@@ -988,14 +1021,15 @@ export class ControlStore {
 
   /** claimed -> expired, its jobs back to pending without using a retry. False when the run isn't `claimed`. */
   private async expireClaim(runName: string): Promise<boolean> {
-    const n = await this.count(
+    const run = await this.first(
       `update runs set status = 'expired', completed_at = now(), slurm_reason = $2,
               claim_expires_at = null, submit_deadline = null, liveness_deadline = null
-        where run_name = $1 and status = 'claimed'`,
+        where run_name = $1 and status = 'claimed' returning cluster`,
       [runName, CLAIM_EXPIRED_REASON],
     );
-    if (!n) return false;
+    if (!run) return false;
     await this.db.query(`update jobs set status = 'pending', run_name = null where run_name = $1 and status = 'claimed'`, [runName]);
+    await this.settleLaunch(runName, run.cluster, "unknown", CLAIM_EXPIRED_REASON);
     return true;
   }
 
@@ -1074,6 +1108,7 @@ export class ControlStore {
         `update jobs set status = 'running' where run_name = $1 and status in ('claimed', 'submitted')`,
         [runName],
       );
+      await this.launched(runName, { probeOnly: false });
     }
   }
 
@@ -1152,13 +1187,17 @@ export class ControlStore {
    * under it — retry within budget, else fail to the dead-letter queue. Every close path (weblog
    * `completed`, wrapper exit, admin) funnels here. The sweep runs even when the run was already
    * closed, so a duplicate close sweeps nothing and never rewrites a terminal run.
+   *
+   * A failed launch on a named cluster returns each job up to FREE_LAUNCH_FAILURES times without
+   * using a retry. Runs with no cluster pay as before: no breaker stops them from looping (#560).
    */
   private async close(
     runName: string,
     terminal: "completed" | "failed",
     reason: string | null,
+    launch: Launch,
   ): Promise<{ already_closed: boolean; swept: number } | null> {
-    const run = await this.first(`select status from runs where run_name = $1 for update`, [runName]);
+    const run = await this.first(`select status, cluster from runs where run_name = $1 for update`, [runName]);
     if (!run) return null;
     const already_closed = RUN_TERMINAL.includes(run.status);
     if (!already_closed) {
@@ -1170,14 +1209,26 @@ export class ControlStore {
       );
     }
     const inflight = await this.rows(
-      `select j.id, j.retry_count, w.max_retries
+      `select j.id, j.retry_count, j.launch_failures, w.max_retries
          from jobs j join workflows w on w.id = j.workflow_pk
         where j.run_name = $1 and j.status in ('claimed', 'submitted', 'running')
         for update of j`,
       [runName],
     );
-    const retry = inflight.filter((j) => j.retry_count < j.max_retries).map((j) => j.id);
-    const dead = inflight.filter((j) => j.retry_count >= j.max_retries).map((j) => j.id);
+    const refund = launch === "failed" && run.cluster !== null && !already_closed;
+    const isFree = (j: Row) => refund && j.launch_failures < FREE_LAUNCH_FAILURES;
+    const free = inflight.filter(isFree).map((j) => j.id);
+    const charged = inflight.filter((j) => !isFree(j));
+    const retry = charged.filter((j) => j.retry_count < j.max_retries).map((j) => j.id);
+    const dead = charged.filter((j) => j.retry_count >= j.max_retries).map((j) => j.id);
+    if (free.length) {
+      await this.db.query(
+        `update jobs set launch_failures = launch_failures + 1, status = 'pending', run_name = null,
+                failed_at = null, failure_reason = null
+          where id = any($1::int[])`,
+        [free],
+      );
+    }
     if (retry.length) {
       await this.db.query(
         `update jobs set retry_count = retry_count + 1, status = 'pending', run_name = null,
@@ -1201,7 +1252,110 @@ export class ControlStore {
         [dead, runName, why],
       );
     }
+    if (!already_closed) await this.settleLaunch(runName, run.cluster, launch, reason ?? "run closed");
     return { already_closed, swept: inflight.length };
+  }
+
+  // ---- circuit breaker (#560) ----
+
+  /** Whether `cluster` may claim. Locks its breaker row, creating it on the cluster's first claim. */
+  private async breakerGate(cluster: string): Promise<{ refused: string | null; probe: boolean }> {
+    await this.db.query(`insert into cluster_breakers (cluster) values ($1) on conflict (cluster) do nothing`, [cluster]);
+    const b = (await this.first(
+      `select state, probe_run, probe_at, probe_at > now() as waiting from cluster_breakers where cluster = $1 for update`,
+      [cluster],
+    ))!;
+    if (b.state === "closed") return { refused: null, probe: false };
+    // These go out in a header: ASCII only, so no stored text.
+    if (b.state === "held") return { refused: "circuit breaker held open by an admin", probe: false };
+    if (b.probe_run !== null) return { refused: `circuit breaker open: waiting for probe ${b.probe_run}`, probe: false };
+    if (b.waiting) return { refused: `circuit breaker open: next probe at ${b.probe_at.toISOString()}`, probe: false };
+    return { refused: null, probe: true };
+  }
+
+  /** What a wrapper that exited non-zero says about the launch. No duration means we can't tell. */
+  private async failedWrapperLaunch(runName: string, durationSeconds: number | null): Promise<Launch> {
+    const run = await this.first(
+      `select started_at is not null or exists (select 1 from task_events where run_name = $1) as started
+         from runs where run_name = $1`,
+      [runName],
+    );
+    if (run?.started) return "launched";
+    if (durationSeconds === null) return "unknown";
+    return durationSeconds <= LAUNCH_FAILURE_MAX_SECONDS ? "failed" : "launched";
+  }
+
+  /** A launch closes the breaker of the run's cluster and resets its count. A held one stays: only an admin closes that. */
+  private async launched(runName: string, opts: { probeOnly: boolean }): Promise<void> {
+    await this.db.query(
+      `update cluster_breakers b
+          set state = 'closed', failed_launches = 0, wait_seconds = null, probe_at = null, probe_run = null, updated_at = now()
+         from runs r
+        where r.run_name = $1 and b.cluster = r.cluster and b.state <> 'held'
+          and (b.state = 'open' or b.failed_launches > 0)
+          and (not $2::boolean or b.probe_run = r.run_name)`,
+      [runName, opts.probeOnly],
+    );
+  }
+
+  /**
+   * Apply a closed run to its cluster's breaker. A second failed launch in a row opens it. A probe
+   * that ends in any way but a launch doubles the wait. Other runs that fail while it is open
+   * were claimed before it opened, so they are only counted.
+   */
+  private async settleLaunch(runName: string, cluster: string | null, launch: Launch, why: string): Promise<void> {
+    if (cluster === null) return;
+    if (launch === "launched") return this.launched(runName, { probeOnly: true });
+    const failed = launch === "failed";
+    // The run may have been claimed before the breaker table existed.
+    if (failed) await this.db.query(`insert into cluster_breakers (cluster) values ($1) on conflict (cluster) do nothing`, [cluster]);
+    const b = await this.first(
+      `select state, failed_launches, wait_seconds, probe_run from cluster_breakers where cluster = $1 for update`,
+      [cluster],
+    );
+    if (!b || b.state === "held") return;
+    const probe = b.probe_run === runName;
+    if (!failed && !probe) return;
+    const failures = b.failed_launches + (failed ? 1 : 0);
+    if (!probe && (b.state === "open" || failures < BREAKER_OPENS_AT)) {
+      await this.db.query(`update cluster_breakers set failed_launches = $2, updated_at = now() where cluster = $1`, [cluster, failures]);
+      return;
+    }
+    const wait = probe ? Math.min(b.wait_seconds * 2, BREAKER_WAIT_MAX_SECONDS) : BREAKER_WAIT_SECONDS;
+    await this.db.query(
+      `update cluster_breakers
+          set opened_at = case when state = 'open' then opened_at else now() end,
+              state = 'open', failed_launches = $2, wait_seconds = $3, probe_run = null, reason = $4,
+              probe_at = now() + make_interval(secs => $3::int), updated_at = now()
+        where cluster = $1`,
+      [cluster, failures, wait, `${probe ? "probe" : "run"} ${runName}: ${why}`],
+    );
+  }
+
+  /** One row per cluster that has claimed by name. */
+  async listBreakers(): Promise<Row[]> {
+    return this.rows(`select ${BREAKER_COLUMNS} from cluster_breakers order by cluster`);
+  }
+
+  /** Stop the cluster's claims until an admin closes the breaker: no probes, and no launch closes it. Null: unknown cluster. */
+  async holdBreaker(cluster: string, reason: string | null): Promise<Row | null> {
+    return this.first(
+      `update cluster_breakers
+          set opened_at = case when state = 'closed' then now() else opened_at end,
+              state = 'held', wait_seconds = null, probe_at = null, probe_run = null, reason = $2, updated_at = now()
+        where cluster = $1 returning ${BREAKER_COLUMNS}`,
+      [cluster, reason ?? "opened by an admin"],
+    );
+  }
+
+  /** Let the cluster claim again, from a count of zero. Null: unknown cluster. */
+  async closeBreaker(cluster: string): Promise<Row | null> {
+    return this.first(
+      `update cluster_breakers
+          set state = 'closed', failed_launches = 0, wait_seconds = null, probe_at = null, probe_run = null, updated_at = now()
+        where cluster = $1 returning ${BREAKER_COLUMNS}`,
+      [cluster],
+    );
   }
 
   // ==================================================================
