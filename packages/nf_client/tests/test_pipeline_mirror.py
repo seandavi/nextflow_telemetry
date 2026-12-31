@@ -334,8 +334,12 @@ def test_daemon_reports_a_failed_fetch_backs_off_and_recovers(monkeypatch, tmp_p
                 git(upstream, "tag", "2.0")
             return _batch("2.0", url(upstream))
 
+    real_sleep = cli.time.sleep
+
     def sleep(seconds):
-        if threading.current_thread() is threading.main_thread():  # not a thread left by another test
+        if seconds < 1:  # subprocess waiting for git, not the daemon
+            real_sleep(seconds)
+        elif threading.current_thread() is threading.main_thread():  # not a thread left by another test
             clock["now"] += seconds
 
     def submit(mode, batch, cfg, sample_ids, pipeline):
