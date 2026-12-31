@@ -6,6 +6,7 @@ when to call them — nf_client does not drive execution scheduling.
 from __future__ import annotations
 
 import json
+import shlex
 import subprocess
 import sys
 import time
@@ -22,6 +23,7 @@ from jinja2 import Environment, FileSystemLoader, StrictUndefined
 
 from .config import ClientConfig
 from .models import DispatchBatchResponse, DispatchedJob
+from .pipeline_mirror import MirrorError, PipelineCopy
 
 
 def generate_run_name() -> str:
@@ -236,22 +238,58 @@ class UnwiredSchedulerError(Exception):
         super().__init__(f"mode={mode!r} has no submit path wired yet")
 
 
+# Clones the pipeline copy, checks the commit, and only then sets PIPELINE_COPY, which is all the
+# template gets as the repository to run. So a template that skips the check has nothing to launch.
+_PIPELINE_CHECKOUT = """
+# Launch from the cluster's own pipeline copy, not GitHub (#565). Clone it now and check the
+# commit; `nextflow run` below finds the clone in NXF_ASSETS and uses it.
+unset PIPELINE_COPY
+PIPELINE_ERROR=
+if ! timeout 600 nextflow -log pipeline-pull.log pull {url} -revision {tag} > pipeline-pull.out 2>&1; then
+  PIPELINE_ERROR={tag}" could not be cloned from "{url}
+else
+  PIPELINE_HEAD=$(cat "$NXF_ASSETS"/local/*/.git/HEAD 2>&1)
+  [ "$PIPELINE_HEAD" = {commit} ] ||
+    PIPELINE_ERROR={tag}" from "{url}" is at $PIPELINE_HEAD, expected "{commit}
+fi
+if [ -n "$PIPELINE_ERROR" ]; then
+  nf-client run-wrapper --run-name {run_name} --telemetry-url {event_url} -- \\
+    bash -c 'cat pipeline-pull.out >&2; echo "pipeline copy: $1; not starting" >&2; exit 2' _ "$PIPELINE_ERROR"
+  NF_EXIT=2
+  exit 2
+fi
+PIPELINE_COPY={url}
+"""
+
+
+def _pipeline_checkout(batch: DispatchBatchResponse, cfg: ClientConfig, pipeline: PipelineCopy) -> str:
+    values = {
+        "url": pipeline.url, "commit": pipeline.commit, "tag": batch.revision,
+        "run_name": batch.run_name, "event_url": cfg.event_url or cfg.server_url,
+    }
+    return _PIPELINE_CHECKOUT.format(**{k: shlex.quote(v) for k, v in values.items()})
+
+
 def build_submission_context(
     batch: DispatchBatchResponse,
     cfg: ClientConfig,
     sample_ids: list[str],
+    pipeline: PipelineCopy | None = None,
 ) -> dict[str, Any]:
     """Build the Jinja2 template context for a scheduler submission script.
 
     Identical for every scheduler mode — only how the rendered script gets
-    submitted (sbatch vs qsub) differs.
+    submitted (sbatch vs qsub) differs. With *pipeline*, the job launches from
+    that local copy instead of the registered URL (#565).
     """
     return {
         **cfg.submission.defaults,
         "run_name": batch.run_name,
         "sample_ids": ",".join(sample_ids),
-        "workflow_repository": batch.repository_url,
+        "workflow_repository": "${PIPELINE_COPY:?was not checked}" if pipeline else batch.repository_url,
         "workflow_revision": batch.revision,
+        # Shell code that must run before `nextflow run`; "" when the job clones from GitHub.
+        "pipeline_checkout": _pipeline_checkout(batch, cfg, pipeline) if pipeline else "",
         "profile": cfg.profile,
         "server_url": cfg.server_url,
         "event_url": cfg.event_url or cfg.server_url,
@@ -288,12 +326,14 @@ def submit_to_scheduler(
     batch: DispatchBatchResponse,
     cfg: ClientConfig,
     sample_ids: list[str],
+    pipeline: PipelineCopy | None = None,
 ) -> str:
     """Render the submission script for *mode* and dispatch it, returning the executor job id.
 
     Raises TemplatePathMissingError / UnwiredSchedulerError for the two "can't
     even try" cases; a scheduler submission failure after retries propagates
     as whatever submit_with_retry raised (subprocess.SubprocessError/OSError).
+    Raises MirrorError if the job would launch from *pipeline* without checking its commit.
     """
     template_path = cfg.submission.template_path
     if template_path is None:
@@ -303,6 +343,9 @@ def submit_to_scheduler(
     if submitter is None:
         raise UnwiredSchedulerError(mode)
 
-    context = build_submission_context(batch, cfg, sample_ids)
+    context = build_submission_context(batch, cfg, sample_ids, pipeline)
     script = render_submission_script(template_path, context)
+    # Without this block the job would fail anyway (PIPELINE_COPY is unset); say why before submitting.
+    if pipeline is not None and context["pipeline_checkout"] not in script:
+        raise MirrorError(f"{template_path} does not check the pipeline commit; update it to use pipeline_mirror")
     return submitter(script, cfg)

@@ -38,18 +38,19 @@ class CredentialCheck:
         self._verdict: str | None = None
         self._recheck_at = 0.0
 
-    def problem(self, profile: str, *, inherits_env: bool = False) -> str | None:
+    def problem(self, profile: str, *, inherits_env: bool = False, github: bool = True) -> str | None:
+        """*github* False: jobs launch from the local pipeline copy and need no token (#565)."""
         try:
             creds = _job_credentials(inherits_env)
         except (OSError, subprocess.SubprocessError) as e:
             return f"could not read credentials: {type(e).__name__}"
-        if not creds["GITHUB_TOKEN"]:
+        if github and not creds["GITHUB_TOKEN"]:
             return "GITHUB_TOKEN is missing (~/.nf_tel.github)"
         if "r2" in profile.split(","):
             missing = [v for v in _VARS[1:] if not creds[v]]
             if missing:
                 return f"{', '.join(missing)} missing (~/.nf_tel.r2)"
-        return self._github(creds["GITHUB_TOKEN"])
+        return self._github(creds["GITHUB_TOKEN"]) if github else None
 
     def _github(self, token: str) -> str | None:
         """Ask GitHub at startup, when the token changes, and occasionally after that."""

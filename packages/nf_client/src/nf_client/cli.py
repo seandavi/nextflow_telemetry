@@ -49,8 +49,10 @@ _STOP_SECONDS = 3
 _SQUEUE_TIMEOUT_SECONDS = 30
 
 from .client import JobClient, agent_id
-from .config import ClientConfig
+from .config import SHARED_SLURM_TEMPLATE, ClientConfig
 from .credentials import CredentialCheck
+from .pipeline_mirror import Backoff, MirrorError, PipelineCopy, prepare
+from .models import DispatchBatchResponse
 from .srr import derive_sample_id
 from .submission import (
     TemplatePathMissingError,
@@ -88,6 +90,13 @@ def _count_active_slurm_jobs() -> int | None:
         typer.echo(f"  WARN: squeue exited {result.returncode}: {result.stderr.strip()}", err=True)
         return None
     return len([l for l in result.stdout.splitlines() if _RUN_NAME_RE.match(l.strip())])
+
+
+def _pipeline_copy(cfg: ClientConfig, batch: DispatchBatchResponse) -> PipelineCopy | None:
+    """The local copy to launch *batch* from, or None when jobs clone from GitHub (#565)."""
+    root = cfg.submission.pipeline_mirror
+    return prepare(root, batch.repository_url, batch.revision) if root else None
+
 
 config_option = typer.Option(..., "--config", "-c", help="Path to client YAML config")
 dry_run_option = typer.Option(False, "--dry-run", help="Print what would be submitted without executing")
@@ -215,7 +224,11 @@ def submit(
 
         elif mode in ("slurm", "pbs", "lsf"):
             try:
-                executor_job_id = submit_to_scheduler(mode, batch, cfg, sample_ids)
+                pipeline = _pipeline_copy(cfg, batch)
+                executor_job_id = submit_to_scheduler(mode, batch, cfg, sample_ids, pipeline)
+            except MirrorError as e:
+                typer.echo(f"ERROR: not submitted (will requeue via TTL): {e}", err=True)
+                raise typer.Exit(1)
             except TemplatePathMissingError:
                 typer.echo(f"ERROR: submission.template_path required for mode={mode}", err=True)
                 raise typer.Exit(1)
@@ -288,6 +301,7 @@ def daemon(
     active = 0
 
     credentials = CredentialCheck()
+    mirror_backoff = Backoff()
 
     def _safe_heartbeat(cfg: ClientConfig, active: int, status: str, blocked_reason: str | None = None) -> None:
         """Heartbeat is observability only — never let it crash or stall the loop."""
@@ -365,8 +379,17 @@ def daemon(
 
         # Only the shared SLURM template needs these; a site's own may not.
         template = cfg.submission.template_path
-        if mode == "slurm" and template is not None and template.name == "submit_slurm.sh.j2":
-            problem = credentials.problem(cfg.profile, inherits_env=not cfg.submission.slurm_export_none)
+        if mode == "slurm" and template is not None and template.name == SHARED_SLURM_TEMPLATE:
+            problem = credentials.problem(
+                cfg.profile, inherits_env=not cfg.submission.slurm_export_none,
+                github=cfg.submission.pipeline_mirror is None,
+            )
+            if problem:
+                _blocked(problem)
+                continue
+
+        if cfg.submission.pipeline_mirror is not None:
+            problem = mirror_backoff.reason()
             if problem:
                 _blocked(problem)
                 continue
@@ -413,7 +436,17 @@ def daemon(
 
         elif mode in ("slurm", "pbs", "lsf"):
             try:
-                executor_job_id = submit_to_scheduler(mode, batch, cfg, sample_ids)
+                pipeline = _pipeline_copy(cfg, batch)
+                if pipeline is not None:
+                    typer.echo(f"  pipeline {batch.revision} = {pipeline.commit[:10]} from {pipeline.path}")
+                executor_job_id = submit_to_scheduler(mode, batch, cfg, sample_ids, pipeline)
+                mirror_backoff.succeeded()
+            except MirrorError as e:
+                # The server picks the version, so this is known only after claiming. Unreported,
+                # the claim expires and its jobs go back to pending without using a retry.
+                mirror_backoff.failed(str(e))
+                typer.echo(f"  ERROR: not submitting (will requeue via TTL): {e}", err=True)
+                continue
             except TemplatePathMissingError:
                 typer.echo(f"ERROR: submission.template_path required for mode={mode}", err=True)
                 raise typer.Exit(1)
