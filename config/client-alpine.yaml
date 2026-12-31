@@ -15,7 +15,8 @@ dispatch:
   # `--databases_only`. claimBatch sorts by workflow_id, so humann4a2 drains first.
   # cmgd_asp2 runs on Alpine only, so its costs come from one kind of node
   # (lwaldron/humann-accel#39). Don't add it to another cluster.
-  workflow_id: [cmgd_humann4a2, cmgd_mpa4.2, cmgd_asp2]
+  # cmgd_test is for pipeline experiments: small collections, never released.
+  workflow_id: [cmgd_humann4a2, cmgd_mpa4.2, cmgd_asp2, cmgd_test]
 
 submission:
   mode: slurm
