@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import fcntl
 import os
+import shutil
 import subprocess
 import threading
 from concurrent.futures import ThreadPoolExecutor
@@ -17,7 +18,12 @@ from nf_client import cli, pipeline_mirror
 from nf_client.config import ClientConfig
 from nf_client.models import DispatchBatchResponse
 from nf_client.pipeline_mirror import MirrorError, prepare
-from nf_client.submission import build_submission_context, render_submission_script
+from nf_client.submission import (
+    SCHEDULER_SUBMITTERS,
+    build_submission_context,
+    render_submission_script,
+    submit_to_scheduler,
+)
 
 TEMPLATE = Path(__file__).resolve().parents[3] / "templates" / "submit_slurm.sh.j2"
 
@@ -78,25 +84,44 @@ def test_a_moved_tag_keeps_its_commit_and_does_not_block_new_ones(tmp_path, upst
     assert prepare(tmp_path / "m", url(upstream), "1.0").commit == one
 
 
-def test_a_second_tag_on_the_commit_comes_along(tmp_path, upstream):
-    """Nextflow records one of a commit's tags, so the copy must offer the same ones as GitHub."""
+def test_a_copy_holds_only_its_own_tag(tmp_path, upstream):
+    """Nextflow may record any of a commit's tags, so the copy must not offer another one."""
+    git(upstream, "tag", "0-alias")
+    git(upstream, "tag", "-a", "0-annotated", "-m", "x")
     path = prepare(tmp_path / "m", url(upstream), "1.0").path
-    commit(upstream, "two")
-    git(upstream, "tag", "2.0")
-    git(upstream, "tag", "-a", "2.0-final", "-m", "x")
-    prepare(tmp_path / "m", url(upstream), "2.0")
-    assert git(path, "tag").split() == ["1.0", "2.0", "2.0-final"]
+    assert git(path, "tag") == "1.0"
+    assert git(prepare(tmp_path / "m", url(upstream), "0-alias").path, "tag") == "0-alias"
+    assert git(path, "tag") == "1.0"
+
+
+def test_pinned_nextflow_records_the_registered_tag(tmp_path, upstream):
+    """With real 25.10.8: the label is the tag asked for, whenever another tag was added."""
+    env = {**os.environ, "NXF_VER": "25.10.8", "NXF_ASSETS": str(tmp_path / "assets"), "NXF_ANSI_LOG": "false"}
+
+    def nextflow(*args: str) -> str:
+        return subprocess.run(["nextflow", *args], env=env, cwd=tmp_path, capture_output=True, text=True).stdout
+
+    if shutil.which("nextflow") is None or "25.10.8" not in nextflow("-v"):
+        pytest.skip("needs Nextflow 25.10.8")
+    head = commit(upstream, 'println "GOT ${workflow.revision} ${workflow.commitId}"')
+    git(upstream, "tag", "v1")
+    git(upstream, "tag", "a1")  # Nextflow prefers this one when it sees both
+    before = prepare(tmp_path / "before", url(upstream), "v1")
+    git(upstream, "tag", "a0")
+    for copy in (before, prepare(tmp_path / "after", url(upstream), "v1")):
+        nextflow("pull", copy.url, "-revision", "v1")
+        assert f"GOT v1 {head}" in nextflow("run", copy.url, "-revision", "v1")
+        shutil.rmtree(tmp_path / "assets")
 
 
 def test_only_tags_launch(tmp_path, upstream):
     sha = git(upstream, "rev-parse", "HEAD")
     commit(upstream, "two")
-    # Twice each: the first may clone, the second fetches.
-    for revision in ("main", "main", sha, "nope"):
+    for revision in ("main", sha, "nope"):
         with pytest.raises(MirrorError, match="is not a tag"):
             prepare(tmp_path / "m", url(upstream), revision)
-    for revision in ("1.*", "1.0~0"):
-        with pytest.raises(MirrorError):
+    for revision in ("1.*", "1.0~0", "../1.0", "/1.0", ""):
+        with pytest.raises(MirrorError, match="is not a tag name"):
             prepare(tmp_path / "m", url(upstream), revision)
 
 
@@ -115,8 +140,8 @@ def test_an_interrupted_clone_is_never_used(tmp_path, upstream):
 
 def test_simultaneous_first_uses_clone_once(tmp_path, upstream, monkeypatch):
     clones = []
-    real = pipeline_mirror._update
-    monkeypatch.setattr(pipeline_mirror, "_update", lambda *a: clones.append(1) or real(*a))
+    real = pipeline_mirror._fetch
+    monkeypatch.setattr(pipeline_mirror, "_fetch", lambda *a: clones.append(1) or real(*a))
     monkeypatch.setattr(pipeline_mirror.time, "sleep", lambda s: os.sched_yield())
     with ThreadPoolExecutor(4) as pool:
         copies = set(pool.map(lambda _: prepare(tmp_path / "m", url(upstream), "1.0"), range(4)))
@@ -126,7 +151,7 @@ def test_simultaneous_first_uses_clone_once(tmp_path, upstream, monkeypatch):
 def test_a_held_or_unsupported_lock_is_an_error(tmp_path, upstream, monkeypatch):
     copy = prepare(tmp_path / "m", url(upstream), "1.0")
     monkeypatch.setattr(pipeline_mirror, "LOCK_TIMEOUT_SECONDS", 0)
-    with copy.path.with_name(copy.path.name + ".lock").open("w") as fh:
+    with copy.path.parents[1].with_name(copy.path.name + ".lock").open("w") as fh:
         fcntl.flock(fh, fcntl.LOCK_EX)
         with pytest.raises(MirrorError, match="another process holds"):
             prepare(tmp_path / "m", url(upstream), "2.0")
@@ -229,6 +254,27 @@ def test_job_reports_a_failed_clone(tmp_path, upstream):
     rc, out, calls = _run_job(tmp_path, copy, PULL_FAILS="1")
     assert rc == 2 and len(calls) == 1
     assert "no such repository" in out and "could not clone 1.0" in out
+
+
+def test_a_template_without_the_commit_check_is_never_submitted(tmp_path, upstream, monkeypatch):
+    """The shared template from before #565 has the same filename and renders without complaint."""
+    old = tmp_path / "submit_slurm.sh.j2"
+    old.write_text("export GITHUB_TOKEN\nnextflow run {{ workflow_repository }} -revision {{ workflow_revision }}\n")
+    submitted = []
+    monkeypatch.setitem(SCHEDULER_SUBMITTERS, "slurm", lambda script, cfg: submitted.append(script) or "1")
+
+    def submit(template: Path, pipeline) -> str:
+        cfg = ClientConfig.model_validate({"server_url": "u", "submission": {
+            "mode": "slurm", "template_path": str(template), "pipeline_mirror": str(tmp_path / "m"),
+            "defaults": {"mem": "1G", "cpus": 1, "time": "1:00:00", "partition": "p", "log_dir": "/l"}}})
+        return submit_to_scheduler("slurm", _batch(), cfg, ["s1"], pipeline)
+
+    copy = prepare(tmp_path / "m", url(upstream), "1.0")
+    with pytest.raises(MirrorError, match="does not check the pipeline commit"):
+        submit(old, copy)
+    assert not submitted
+    assert submit(TEMPLATE, copy) == "1"
+    assert submit(old, None) == "1"  # launching from GitHub needs no check
 
 
 # ── the daemon ──────────────────────────────────────────────────────────────

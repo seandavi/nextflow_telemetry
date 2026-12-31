@@ -22,7 +22,7 @@ from jinja2 import Environment, FileSystemLoader, StrictUndefined
 
 from .config import ClientConfig
 from .models import DispatchBatchResponse, DispatchedJob
-from .pipeline_mirror import PipelineCopy
+from .pipeline_mirror import MirrorError, PipelineCopy
 
 
 def generate_run_name() -> str:
@@ -300,6 +300,7 @@ def submit_to_scheduler(
     Raises TemplatePathMissingError / UnwiredSchedulerError for the two "can't
     even try" cases; a scheduler submission failure after retries propagates
     as whatever submit_with_retry raised (subprocess.SubprocessError/OSError).
+    Raises MirrorError if the job would launch from *pipeline* without checking its commit.
     """
     template_path = cfg.submission.template_path
     if template_path is None:
@@ -311,4 +312,7 @@ def submit_to_scheduler(
 
     context = build_submission_context(batch, cfg, sample_ids, pipeline)
     script = render_submission_script(template_path, context)
+    # The commit check is in the template, and an older or edited one may lack it.
+    if pipeline is not None and pipeline.commit not in script:
+        raise MirrorError(f"{template_path} does not check the pipeline commit; update it to use pipeline_mirror")
     return submitter(script, cfg)

@@ -1,11 +1,15 @@
-"""A bare copy of the pipeline on the cluster, so jobs don't clone it from GitHub (#565).
+"""Bare copies of the pipeline on the cluster, so jobs don't clone it from GitHub (#565).
 
-Opt-in: `submission.pipeline_mirror` in the client yaml. The daemon keeps one bare clone per
-repository and fetches only when a run needs a tag it doesn't have. Each job still makes its
-own checkout, from this copy instead of GitHub (#192).
+Opt-in: `submission.pipeline_mirror` in the client yaml. The daemon keeps one bare repository
+per tag and contacts GitHub only for a tag it doesn't have. Each job still makes its own
+checkout, from this copy instead of GitHub (#192).
 
-Tags are write-once here: a fetch never moves one, so a tag means the same commit for every
-run on the cluster even if it is moved on GitHub. Branches move, so they are refused.
+A copy holds only its own tag. Nextflow records one of the commit's tags as the revision, not
+necessarily the one it was given, so a second tag would make that label depend on when the
+copy was made.
+
+A copy never changes, so a tag means the same commit for every run on the cluster even if it
+is moved on GitHub. Branches move, so they are refused.
 """
 from __future__ import annotations
 
@@ -88,28 +92,28 @@ def _locked(path: Path) -> Iterator[int]:
         yield fh.fileno()
 
 
-def _update(repo: Path, url: str, tag: str, lock_fd: int) -> str | None:
-    """Clone or fetch. Returns git's complaint, or None if it had none."""
-    if repo.is_dir():
-        # Only this tag: with refs/tags/*, one tag moved upstream makes git 2.52 drop the others.
-        # git adds new tags on the same history by itself, so a commit with two tags keeps both.
-        result = _git("-C", str(repo), "fetch", "--quiet", url, f"refs/tags/{tag}:refs/tags/{tag}", lock_fd=lock_fd)
-    else:
-        # Renamed into place when complete, so an interrupted clone is never used.
-        partial = repo.with_name(repo.name + ".partial")
-        if partial.exists():
-            shutil.rmtree(partial)
-        # gc off: a repack could delete a pack that a job is cloning from.
-        result = _git("clone", "--quiet", "--bare", "--config", "gc.auto=0", url, str(partial), lock_fd=lock_fd)
-        if result.returncode == 0:
-            partial.rename(repo)
-    if result.returncode == 0:
-        return None
-    return " ".join(result.stderr.split())[:300] or f"git exited {result.returncode}"
+def _fetch(repo: Path, url: str, tag: str, lock_fd: int) -> str | None:
+    """Create *repo* holding only *tag*. Returns git's complaint, or None if it had none."""
+    # Renamed into place when complete, so an interrupted fetch is never used.
+    partial = repo.with_name(repo.name + ".partial")
+    if partial.exists():
+        shutil.rmtree(partial)
+    partial.parent.mkdir(parents=True, exist_ok=True)
+    for args in (
+        ("init", "--quiet", "--bare", str(partial)),
+        ("-C", str(partial), "fetch", "--quiet", "--no-tags", url, f"refs/tags/{tag}:refs/tags/{tag}"),
+        # Nextflow can't clone a repository whose HEAD has no commit.
+        ("-C", str(partial), "update-ref", "HEAD", f"refs/tags/{tag}^{{commit}}"),
+    ):
+        result = _git(*args, lock_fd=lock_fd)
+        if result.returncode:
+            return " ".join(result.stderr.split())[:300] or f"git exited {result.returncode}"
+    partial.rename(repo)
+    return None
 
 
 def prepare(root: Path, repository_url: str, tag: str) -> PipelineCopy:
-    """Make sure the copy under *root* has *tag*, contacting *repository_url* only if it doesn't.
+    """Make sure there is a copy of *tag* under *root*, contacting *repository_url* only if there isn't.
 
     Raises MirrorError when it can't; the caller must then not submit.
     """
@@ -117,16 +121,21 @@ def prepare(root: Path, repository_url: str, tag: str) -> PipelineCopy:
     parts = [p for p in match["path"].split("/") if p] if match else []
     if not parts or any(p.startswith(".") for p in parts):
         raise MirrorError(f"pipeline_mirror needs an https repository URL, not {repository_url!r}")
-    repo = root.joinpath(*parts[:-1], parts[-1].removesuffix(".git") + ".git")
+    name = parts[-1].removesuffix(".git") + ".git"
+    home = root.joinpath(*parts[:-1], name)
+    # The tag becomes a path; this also rejects `..`, globs and revision syntax.
+    if _git("check-ref-format", f"refs/tags/{tag}").returncode:
+        raise MirrorError(f"{tag!r} is not a tag name; pipeline_mirror launches only tags")
+    repo = home / tag / name  # Nextflow names the project after the last part
 
     try:
         commit = _tag_commit(repo, tag)
         if commit is None:
             complaint = None
-            with _locked(repo.with_name(repo.name + ".lock")) as lock_fd:
+            with _locked(home.with_name(name + ".lock")) as lock_fd:
                 commit = _tag_commit(repo, tag)  # another process may have fetched it meanwhile
                 if commit is None:
-                    complaint = _update(repo, repository_url, tag, lock_fd)
+                    complaint = _fetch(repo, repository_url, tag, lock_fd)
                     commit = _tag_commit(repo, tag)
             if commit is None:
                 if complaint and "couldn't find remote ref" not in complaint.lower():

@@ -423,18 +423,6 @@ def daemon(
             f"samples={len(sample_ids)}"
         )
 
-        try:
-            pipeline = _pipeline_copy(cfg, batch)
-        except MirrorError as e:
-            # The server picks the version, so this is known only after claiming. Unreported,
-            # the claim expires and its jobs go back to pending without using a retry.
-            mirror_backoff.failed(str(e))
-            typer.echo(f"  ERROR: not submitting (will requeue via TTL): {e}", err=True)
-            continue
-        if pipeline is not None:
-            mirror_backoff.succeeded()
-            typer.echo(f"  pipeline {batch.revision} = {pipeline.commit[:10]} from {pipeline.path}")
-
         executor_job_id: str | None = None
 
         if mode == "local":
@@ -450,7 +438,17 @@ def daemon(
 
         elif mode in ("slurm", "pbs", "lsf"):
             try:
+                pipeline = _pipeline_copy(cfg, batch)
+                if pipeline is not None:
+                    typer.echo(f"  pipeline {batch.revision} = {pipeline.commit[:10]} from {pipeline.path}")
                 executor_job_id = submit_to_scheduler(mode, batch, cfg, sample_ids, pipeline)
+                mirror_backoff.succeeded()
+            except MirrorError as e:
+                # The server picks the version, so this is known only after claiming. Unreported,
+                # the claim expires and its jobs go back to pending without using a retry.
+                mirror_backoff.failed(str(e))
+                typer.echo(f"  ERROR: not submitting (will requeue via TTL): {e}", err=True)
+                continue
             except TemplatePathMissingError:
                 typer.echo(f"ERROR: submission.template_path required for mode={mode}", err=True)
                 raise typer.Exit(1)

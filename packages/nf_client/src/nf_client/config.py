@@ -85,7 +85,7 @@ class SubmissionConfig(BaseModel):
     template_path: Path | None = None
     max_concurrent_runs: int | None = None
     slurm_export_none: bool = True
-    # Directory for a bare copy of the pipeline that jobs clone instead of GitHub (#565).
+    # Directory for bare copies of the pipeline that jobs clone instead of GitHub (#565).
     # Unset: every job clones from GitHub.
     pipeline_mirror: Path | None = None
     defaults: dict[str, Any] = Field(default_factory=dict)
@@ -96,7 +96,7 @@ class SubmissionConfig(BaseModel):
             return self
         if not self.pipeline_mirror.is_absolute():
             raise ValueError("pipeline_mirror must be an absolute path")
-        # The commit check is in this template; another one would launch without it.
+        # Only this template launches from the copy; submit_to_scheduler checks that this file does.
         if self.mode != "slurm" or self.template_path is None or self.template_path.name != SHARED_SLURM_TEMPLATE:
             raise ValueError(f"pipeline_mirror needs mode: slurm and the {SHARED_SLURM_TEMPLATE} template")
         return self

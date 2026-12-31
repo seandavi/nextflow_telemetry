@@ -84,13 +84,16 @@ submission:
   pipeline_mirror: "${NF_TEL_HOME}/pipelines"   # persistent storage that compute nodes can read
 ```
 
-- The daemon keeps one bare Git copy per repository, such as
-  `pipelines/github.com/seandavi/curatedMetagenomicsNextflow.git`. After claiming a batch it
-  looks up the registered tag there, and contacts GitHub only if the tag is missing. A lock
-  file beside the copy keeps two fetches from overlapping.
+- The daemon keeps one bare Git copy per tag, under 1 MB, such as
+  `pipelines/github.com/seandavi/curatedMetagenomicsNextflow.git/2.5.2/curatedMetagenomicsNextflow.git`.
+  After claiming a batch it looks for the registered tag's copy, and contacts GitHub only if
+  there is none. A lock file per repository keeps two fetches from overlapping.
 - Each job still makes its own checkout in `$WORKDIR/assets`, from the copy. It checks that the
-  checkout is at the commit the daemon found, and doesn't start the run otherwise.
+  checkout is at the commit the daemon found, and doesn't start the run otherwise. That check is
+  in `submit_slurm.sh.j2`; the daemon submits nothing if its copy of the template lacks it.
 - Only tags launch. A branch or a commit SHA is refused.
+- The manifest's revision is always the registered tag. A GitHub launch can record another tag
+  of the same commit instead, if there is one (Nextflow 25.10.8).
 - A tag never moves in the copy. If one is moved on GitHub, this cluster keeps the old commit;
   release a new tag instead.
 - The GitHub token is neither checked nor needed on that cluster. R2 keys still are.
@@ -129,6 +132,7 @@ Before turning it on for a cluster:
    python3 scripts/compare_pipeline_manifests.py github.json mirror.json
    ```
 
+   Use a revision whose commit has only one tag, or the labels can differ (see above).
    `command_line` always differs: it names the copy instead of the GitHub URL.
 5. Launch once from a compute node that can't reach GitHub.
 
