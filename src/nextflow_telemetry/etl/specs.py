@@ -150,7 +150,8 @@ DATABASES: dict[tuple[str, str], dict[str, str]] = {
         "metaphlan_index": "mpa_vOct22_CHOCOPhlAnSGB_202403",
         "chocophlan": "full, vOct22_CHOCOPhlAnSGB_202403",
         "uniref": "uniref90_ec_filtered_diamond, release 2019_06",
-        "utility_mapping": "full",
+        # The full mapping was downloaded, but HUMAnN read its packaged demo file (cMN#141).
+        "utility_mapping": "demo (packaged with HUMAnN; the full mapping was not read)",
         "kraken2_bracken": "k2_pluspf_16_GB_20260226",
         "card": "broadstreet-v4.0.1",
         "human_genome": "KneadData human_genome Bowtie 2 index (unversioned)",
@@ -169,9 +170,43 @@ CONTAINERS: dict[tuple[str, str], dict[str, str]] = {
     },
 }
 
+# The two HUMAnN 4 errors (#547), found by Levi Waldron; fixed in pipeline 2.5.0.
+_DEMO_MAPPING = (
+    "**Wrong reactions and pathways.** HUMAnN read its small demo gene-to-reaction mapping "
+    "instead of the full one (only 1,868 of 8,725 reactions have any gene in it), so the "
+    "reaction and pathway tables are wrong for every sample. Don't use them. Found by Levi "
+    "Waldron (curatedMetagenomicsNextflow#141).")
+_SHARED_READ_NAMES = (
+    "**Paired-end samples: gene families{also} are affected.** Both mates of a pair reached "
+    "HUMAnN under one read name, so two aligned mates shared the weight of one read. "
+    "{measured}Single-end samples don't have this problem. Found by Levi Waldron "
+    "(curatedMetagenomicsNextflow#142).")
+
+# Registrations `nf-etl publish` and `nf-etl bucketed` refuse, --sync included, and why.
+# `nf-etl deliver` only warns. The corrected results come from a rerun under a new
+# registration, so an entry here stays.
+RELEASE_HOLDS: dict[tuple[str, str], str] = {
+    ("cmgd_humann4a1", "2.3.0"): (
+        "its HUMAnN 4 reactions and pathways are wrong, and gene families are affected in "
+        "paired-end samples (seandavi/nextflow_telemetry#547)"),
+    ("cmgd_humann4a2", "2.4.2"): (
+        "its HUMAnN 4 reactions and pathways are wrong, and gene families and baqlava_vgb are "
+        "affected in paired-end samples (seandavi/nextflow_telemetry#547)"),
+}
+
 # Registration-scoped caveats a deliverable can't derive from its data (Markdown).
 CAVEATS: dict[tuple[str, str], list[str]] = {
+    ("cmgd_humann4a1", "2.3.0"): [
+        _DEMO_MAPPING,
+        _SHARED_READ_NAMES.format(also="", measured=""),
+    ],
     ("cmgd_humann4a2", "2.4.2"): [
+        _DEMO_MAPPING,
+        _SHARED_READ_NAMES.format(
+            also=" and BAQLaVa's viral profiles (`baqlava_vgb`)",
+            measured="In two paired-end samples, correcting it moved gene families by a "
+                     "Bray-Curtis dissimilarity of about 0.07 and BAQLaVa's profiles by 0.06 to "
+                     "0.08. "),
         "**Revision moved during the run.** The registration's revision went from 2.4.2 to "
         "2.4.3 on 2026-10-17 and to 2.4.4 on 2026-10-18. 2.4.3 only deletes intermediate "
         "files earlier (curatedMetagenomicsNextflow#126); 2.4.4 only renames BAQLaVa's input "
