@@ -252,14 +252,13 @@ def feature_flags(tables: dict[str, tuple[list[str], list[list]]],
     reports fewer than half the non-zero columns of the median sample of its own
     collection (``collections``: sample -> its collections); a sample in several is
     low when it is low in any. Empty rows count neither as low nor towards a median.
-    Relab tables are skipped: same non-zero features as the raw one. A sample with no
-    row in a table had no output file, and gets neither flag for it."""
+    Relab tables are checked for empty rows (the pathway one is a file of its own) but
+    not for low ones: same non-zero features as the raw one. A sample with no row in a
+    table had no output file, and gets neither flag for it."""
     low: dict[str, list[str]] = defaultdict(list)
     empty: dict[str, list[str]] = defaultdict(list)
     by: dict[str, dict[str, tuple[int, float]]] = defaultdict(dict)
     for f, (_, rows) in tables.items():
-        if "_relab" in f:
-            continue
         counts: dict[str, dict[str, int]] = defaultdict(dict)  # collection -> sample -> n
         for r in rows:
             if n := sum(1 for v in r[1:] if v):
@@ -267,6 +266,8 @@ def feature_flags(tables: dict[str, tuple[list[str], list[list]]],
                     counts[c][r[0]] = n
             else:
                 empty[r[0]].append(f)
+        if "_relab" in f:
+            continue
         flagged: set[str] = set()
         for c, ns in sorted(counts.items()):
             mid = median(ns.values())
@@ -315,7 +316,7 @@ def caveats(reg: Registration, vers: dict[str, Counter], expires: date,
             ". The sample's output file exists but reports nothing above zero (a sample "
             "without the file has no row at all). Their tables are in `samples.tsv.gz` "
             "(`qc_empty_tables`); they are left out of the few-features medians and not "
-            "counted as low. A `_relab` version of a listed table is empty for them too.")
+            "counted as low.")
     out += CAVEATS.get((reg.workflow_id, reg.version), [])
     out.append(f"**Not a release.** No DOI; expires on {expires}. For a permanent record cite a "
                "curatedMetagenomicData release once one covers these samples.")
@@ -471,7 +472,7 @@ per sample (`readset_id`), one column per feature.
   after host decontamination, and their ratio.
 - `qc_low_feature_tables`: comma-separated tables in which the sample reports fewer than
   half the non-zero columns of the median sample in its own collection (in any of them,
-  if it belongs to several); blank when none.
+  if it belongs to several); blank when none. `_relab` tables aren't checked for this.
 - `qc_empty_tables`: comma-separated tables in which the sample's row is present but all
   zero; blank when none. These rows are left out of the medians and aren't repeated in
   `qc_low_feature_tables`. A sample missing from a table had no output file and isn't listed.

@@ -141,13 +141,13 @@ def test_sample_in_several_collections_is_low_when_low_in_any():
 def test_empty_rows_are_flagged_apart_and_left_out_of_the_median():
     # With the three empty rows the median would be 1, and RS.3 not low.
     tables = {"a.tsv.gz": _counts({"RS.1": 8, "RS.2": 8, "RS.3": 2, "RS.4": 0, "RS.5": 0, "RS.6": 0}),
-              "a_relab.tsv.gz": _counts({"RS.1": 0}),  # skipped
+              "a_relab.tsv.gz": _counts({"RS.1": 8, "RS.2": 8, "RS.3": 2, "RS.4": 0}),  # never low
               "b.tsv.gz": _counts({"RS.1": 0, "RS.2": 0})}  # RS.3-6: no file, so no flag
     flags = deliver.feature_flags(tables, {f"RS.{i}": ["S"] for i in range(1, 7)})
     assert flags.low == {"RS.3": ["a.tsv.gz"]}
     assert flags.low_by_collection == {"a.tsv.gz": {"S": (1, 8)}}
-    assert flags.empty == {"RS.4": ["a.tsv.gz"], "RS.5": ["a.tsv.gz"], "RS.6": ["a.tsv.gz"],
-                           "RS.1": ["b.tsv.gz"], "RS.2": ["b.tsv.gz"]}
+    assert flags.empty == {"RS.4": ["a.tsv.gz", "a_relab.tsv.gz"], "RS.5": ["a.tsv.gz"],
+                           "RS.6": ["a.tsv.gz"], "RS.1": ["b.tsv.gz"], "RS.2": ["b.tsv.gz"]}
 
 
 def test_feature_flag_caveats(monkeypatch):
@@ -323,6 +323,33 @@ def _build4(tmp_path, monkeypatch):
 
 def _tsv(path):
     return list(csv.reader(deliver.read_text(path), delimiter="\t"))
+
+
+def test_build_flags_an_empty_pathway_table_without_its_counterpart(tmp_path, monkeypatch):
+    """The raw and relab pathway tables are separate files: a sample can have either alone."""
+    zero = gzip.compress(b"# Pathway\tout_Abundance\nPWY-1\t0\n")
+    have = {("RS.relab", f"{H4}out_4_pathabundance_relab_unstratified.tsv.gz"),
+            ("RS.raw", f"{H4}out_4_pathabundance.tsv.gz")}
+
+    def fetch(prefix, sub):
+        key = prefix.rsplit("/", 1)[1]
+        if sub == "manifest.json":
+            return _manifest4(key, "2.4.2", "c1")
+        return zero if (key, sub) in have else None
+
+    monkeypatch.setattr(source, "locate", lambda w, v, k: f"r2:x/{k}")
+    monkeypatch.setattr(source, "fetch", fetch)
+    monkeypatch.setattr(deliver, "metadata", lambda samples, olm: deliver.Metadata())
+    monkeypatch.setattr(deliver, "digest", lambda image: None)
+    items = [_item(k, "completed", "S1") for k in ("RS.relab", "RS.raw")]
+    d = deliver.build(REG4, items, ["S1"], "t", tmp_path, today=TODAY)
+    samples = csv.DictReader(deliver.read_text(d / "samples.tsv.gz"), delimiter="\t")
+    assert {s["readset_id"]: s["qc_empty_tables"] for s in samples} == {
+        "RS.relab": "humann4_pathabundance_relab.tsv.gz", "RS.raw": "humann4_pathabundance.tsv.gz"}
+    text = (d / "README.md").read_text()
+    assert ("all zero: 1 in `humann4_pathabundance.tsv.gz`; "
+            "1 in `humann4_pathabundance_relab.tsv.gz`") in text
+    assert "is empty for them too" not in text
 
 
 def test_build_humann4a2_pilot(tmp_path, monkeypatch):
