@@ -23,13 +23,16 @@ export const STALL_RATIO = 0.5
 
 /**
  * Fires only when a pending job is over 24 h old: work registered an hour ago on a drained queue is not a stall.
- * `slowed`: the rolling 24 h fell below half of the 24 h before.
+ * `slowed`: the rolling 24 h fell below half of the 24 h before. Skipped when fewer jobs are left than completed in
+ * those prior 24 h: the end of a healthy run looks the same (#548). This also hides a real slowdown near the end,
+ * until nothing has completed for 48 h and `stopped` fires.
  * `stopped`: nothing completed in 48 h.
  */
 export function stall(t: CompletionTimelineResponse): 'slowed' | 'stopped' | null {
   if (t.pending === 0 || !t.oldest_pending_at) return null
   if (Date.parse(t.generated_at_utc) - Date.parse(t.oldest_pending_at) <= DAY_MS) return null
-  if (t.completed_last_24h < t.completed_prior_24h * STALL_RATIO) return 'slowed'
+  const nearlyDone = t.pending + t.in_flight < t.completed_prior_24h
+  if (!nearlyDone && t.completed_last_24h < t.completed_prior_24h * STALL_RATIO) return 'slowed'
   return t.completed_last_24h === 0 && t.completed_prior_24h === 0 ? 'stopped' : null
 }
 
