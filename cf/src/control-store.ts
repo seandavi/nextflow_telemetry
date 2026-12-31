@@ -778,7 +778,13 @@ export class ControlStore {
     // The pipeline tags every process with a bare "${meta.sample}"; the historical
     // "sample_id:run_name" form is tolerated by taking the head.
     const sampleId = pgText(trace?.tag)?.split(":")[0] || null;
+    const taskId =
+      trace && (event === "process_submitted" || event === "process_started" || event === "process_completed")
+        ? pgText(trace.task_id)
+        : null;
     await tx(this.db, async () => {
+      // Asked before completeSample: this can lock the run, and runs lock before jobs.
+      const firstTask = taskId !== null && (await this.launchIsNews(runName));
       if (event === "started") {
         await this.markRunning(runName, pgText(body.runId ?? body.run_id));
         await this.db.query(`update runs set started_payload = $2::jsonb where run_name = $1`, [runName, pgJson(body)]);
@@ -792,13 +798,9 @@ export class ControlStore {
         // Marked complete the moment the sentinel lands, not at run close, so dashboards move in real time.
         await this.completeSample(runName, sampleId);
       }
-      if (trace && (event === "process_submitted" || event === "process_started" || event === "process_completed")) {
-        const taskId = pgText(trace.task_id);
-        if (taskId !== null) {
-          const first = await this.launchIsNews(runName);
-          await this.insertTaskEvent(runName, event, body, trace, sampleId, taskId);
-          if (first) await this.launched(runName); // `started` was lost, or is late
-        }
+      if (trace && taskId !== null) {
+        await this.insertTaskEvent(runName, event, body, trace, sampleId, taskId);
+        if (firstTask) await this.launched(runName); // `started` was lost, or is late
       }
       if (event === "completed") {
         await this.db.query(`update runs set completed_payload = $2::jsonb where run_name = $1`, [runName, pgJson(body)]);
@@ -1295,15 +1297,24 @@ export class ControlStore {
   /**
    * Whether evidence of a launch arriving now is the run's first. Ask before storing the evidence.
    * Later evidence says nothing about the cluster now, so it must not clear a newer count or breaker.
+   *
+   * True leaves the run locked, so of two overlapping events only one is first. The second look is
+   * its own statement: only a new snapshot sees what the previous holder of the lock committed.
+   * Once false it stays false, so the task events after the first take no lock.
    */
   private async launchIsNews(runName: string): Promise<boolean> {
-    const run = await this.first(
-      `select status <> all($2::text[]) and started_at is null
-              and not exists (select 1 from task_events where run_name = $1) as news
-         from runs where run_name = $1`,
-      [runName, RUN_TERMINAL],
-    );
-    return run?.news === true;
+    const look = async () =>
+      (
+        await this.first(
+          `select status <> all($2::text[]) and started_at is null
+                  and not exists (select 1 from task_events where run_name = $1) as news
+             from runs where run_name = $1`,
+          [runName, RUN_TERMINAL],
+        )
+      )?.news === true;
+    if (!(await look())) return false;
+    await this.db.query(`select 1 from runs where run_name = $1 for update`, [runName]);
+    return look();
   }
 
   /** A launch closes the breaker of the run's cluster and resets its count. A held one stays: only an admin closes that. */

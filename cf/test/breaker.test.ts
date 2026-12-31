@@ -193,6 +193,56 @@ describe("breaker", () => {
     expect(await breaker()).toMatchObject({ failed_launches: 1 });
   });
 
+  /** Apply a weblog event on its own connection, running `during` once, right after its first query that matches. */
+  async function applyPaused(body: Record<string, unknown>, after: RegExp, during: () => Promise<void>) {
+    const client = await connect(env);
+    let paused = false;
+    const db = new Proxy(client, {
+      get(target, key) {
+        if (key !== "query") return Reflect.get(target, key, target);
+        return async (text: string, values?: unknown[]) => {
+          const res = await target.query(text, values);
+          if (!paused && after.test(text)) {
+            paused = true;
+            await during();
+          }
+          return res;
+        };
+      },
+    });
+    try {
+      await new ControlStore(db, deadlinePolicy(env)).applyWeblogEvent(body);
+    } finally {
+      await client.end();
+    }
+    expect(paused).toBe(true);
+  }
+
+  it.each([["process_started"], ["started"]])("stays open when a `%s` overlaps the task event that was first", async (event) => {
+    await seed(3);
+    const { run_name } = await launch("alpine", 1);
+    const trace = { task_id: 1, process: "p", status: "RUNNING" };
+    await applyPaused({ runName: run_name, event, trace }, /as news/, async () => {
+      await task(run_name, "process_started");
+      await failLaunch("alpine", 1);
+      await failLaunch("alpine", 1);
+    });
+    expect(await breaker()).toMatchObject({ state: "open", failed_launches: 2 });
+    expect(await sql(`select 1 from task_events where run_name = $1 and event = 'process_started'`, [run_name])).toHaveLength(1);
+  });
+
+  it("locks the run before the job when a run's first sign is MARK_COMPLETE, as a close does", async () => {
+    await seed(1);
+    const { run_name, jobs: [job] } = await launch("alpine");
+    const trace = { task_id: 1, process: "MARK_COMPLETE", tag: job.sample_id, status: "COMPLETED" };
+    let free: unknown[] | undefined;
+    await applyPaused({ runName: run_name, event: "process_completed", trace }, /update jobs set status = 'completed'/, async () => {
+      free = await sql(`select 1 from runs where run_name = $1 for update skip locked`, [run_name]);
+    });
+    expect(free).toEqual([]);
+    expect(await jobs()).toMatchObject([{ status: "completed" }]);
+  });
+
   it("probes with one sample, one probe at a time, and closes when it launches", async () => {
     await seed(5);
     await openAndWait();
