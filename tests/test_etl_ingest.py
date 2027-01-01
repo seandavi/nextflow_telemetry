@@ -80,6 +80,7 @@ def storage(tmp_path, monkeypatch):
     monkeypatch.setattr(source, "LEGACY_BASES", {("cmgd_nextflow", "2.2.1"): (str(gcs),)})
     monkeypatch.setattr(source, "_exists", os.path.exists)
     monkeypatch.setattr(source, "_cat", lambda p: Path(p).read_bytes() if Path(p).is_file() else None)
+    monkeypatch.setattr(source, "unpublish", lambda p: Path(p, "MARK_COMPLETE").unlink(missing_ok=True))
 
     publish(r2, H39, RS, manifest_230("humann3.9", "mpa4.1.1_vJun23"), H39_FILES)
     publish(r2, H4, RS, manifest_230("humann4.0.0a1", "mpa4.1.1_vOct22"),
