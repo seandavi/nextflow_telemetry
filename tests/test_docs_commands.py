@@ -53,3 +53,33 @@ def test_relative_links_resolve(doc: str) -> None:
         if not file.exists() or (anchor and file.suffix == ".md" and anchor not in _anchors(file)):
             broken.append(link)
     assert not broken
+
+
+@pytest.mark.parametrize(("heading", "host", "target", "script"), [
+    ("Staging", "nf-telemetry-staging", "staging", "deploy"),
+    ("Production", "nf-telemetry", "production", "deploy:production"),
+])
+def test_worker_deploy_checks_and_migrates_its_own_database(
+    heading: str, host: str, target: str, script: str,
+) -> None:
+    """Each environment has its own database, so each has its own check, migration and deploy."""
+    text = (ROOT / "deploy/DEPLOY.md").read_text()
+    section = re.search(rf"^### {heading}\n(.*?)(?=^##)", text, re.M | re.S)
+    assert section, f"no {heading} deploy section"
+    steps = re.findall(
+        r"https://([\w-]+)\.seandavi\.workers\.dev/health/db|target=(\w+)|(run watch .*--exit-status)|npm run (deploy\S*?)\)",
+        "\n".join(FENCE.findall(section[1])),
+    )
+    assert [next(filter(None, s)) for s in steps] == [
+        host, target, 'run watch "${run##*/}" --exit-status', script,
+    ]
+
+
+def test_worker_rollbacks_name_a_version_and_cover_both_environments() -> None:
+    """A bare `wrangler rollback` acts on production, whichever Worker is broken."""
+    rollbacks = {
+        command.strip()
+        for doc in DOCS
+        for command in re.findall(r"wrangler rollback([^\n)]*)", _code((ROOT / doc).read_text()))
+    }
+    assert rollbacks == {"<version-id> --env staging", "<version-id>"}

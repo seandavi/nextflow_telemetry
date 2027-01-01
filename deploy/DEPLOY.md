@@ -25,47 +25,99 @@ Nothing deploys automatically, so **merged is not deployed**.
 > reads and run closes. Neither feature is live until both steps are done. Check `/health/db` for
 > the current state.
 
-From an up-to-date checkout of `main`, for staging first and then production:
+Staging and production have separate databases, so one can be migrated when the other isn't. Finish
+[staging](#staging) before you start [production](#production). Run everything from the root of an
+up-to-date checkout of `main`, with the Cloudflare token set:
 
-1. Compare the database with the code:
+```bash
+export CLOUDFLARE_API_TOKEN=$(gcloud secrets versions access latest \
+  --secret=cdsci-cloudflare-workers-token --project=cdsci-infra)
+```
+
+onclappc02 can't reach PlanetScale, so migrations run in GitHub Actions. Migrating before the deploy is for
+migrations that only add things. Drop a column only after the Worker that stopped using it is live.
+
+**Planned, not in place:** Workers Builds deploying `cf/` from `main` (#549). Migrations will then have to
+run before the merge. The dashboard moves to its own Worker after that (#550).
+
+### Staging
+
+1. Compare staging's database with the code:
 
    ```bash
-   curl -sS https://nf-telemetry.seandavi.workers.dev/health/db   # alembic_revision
-   uv run alembic -n planetscale heads                            # what main expects
+   curl -sS https://nf-telemetry-staging.seandavi.workers.dev/health/db   # alembic_revision
+   uv run alembic -n planetscale heads   # what main expects
    ```
 
-2. If they differ, migrate **first**. onclappc02 can't reach PlanetScale, so this runs in GitHub Actions
-   from `main`. Wait for it to succeed:
+2. If they differ, migrate **first**. (A 503 is not a difference: find out why the database can't be read.)
+   The last command waits for this run and fails if the run fails. Don't go on until it succeeds:
 
    ```bash
-   gh workflow run ops.yml -f target=staging -f task=migrate      # then target=production
-   gh run list --workflow ops.yml --limit 1
+   run=$(gh workflow run ops.yml --ref main -f target=staging -f task=migrate)   # prints the run's URL
+   gh run watch "${run##*/}" --exit-status
    ```
-
-   This order is for migrations that only add things. Drop a column only after the Worker that stopped
-   using it is live.
 
 3. Deploy:
 
    ```bash
-   export CLOUDFLARE_API_TOKEN=$(gcloud secrets versions access latest \
-     --secret=cdsci-cloudflare-workers-token --project=cdsci-infra)
-   cd cf && npm ci && npm run typecheck
-   npm run deploy               # staging
-   npm run deploy:production
+   (cd cf && npm ci && npm run typecheck && npm run deploy)
    ```
 
-4. Check `/health/db` again: 200, with the expected revision. New Cron Triggers take about 10 minutes to
-   start firing.
+4. Check the same `/health/db` again: 200, with the expected revision. If it isn't, or the
+   deploy failed, stop here: don't deploy production.
+
+### Production
+
+Only after staging passed its last step.
+
+1. Compare production's database with the code:
+
+   ```bash
+   curl -sS https://nf-telemetry.seandavi.workers.dev/health/db   # alembic_revision
+   uv run alembic -n planetscale heads   # what main expects
+   ```
+
+2. If they differ, migrate **first**. (A 503 is not a difference: find out why the database can't be read.)
+   The last command waits for this run and fails if the run fails. Don't go on until it succeeds:
+
+   ```bash
+   run=$(gh workflow run ops.yml --ref main -f target=production -f task=migrate)   # prints the run's URL
+   gh run watch "${run##*/}" --exit-status
+   ```
+
+3. Deploy:
+
+   ```bash
+   (cd cf && npm ci && npm run typecheck && npm run deploy:production)
+   ```
+
+4. Check the same `/health/db` again: 200, with the expected revision. New Cron Triggers take
+   about 10 minutes to start firing.
 
 5. If `nf-client` changed too, deploy the clusters last: `just deploy-clients <cluster>`.
 
-**Rollback:** `cd cf && npx wrangler rollback`. This returns to the previous Worker version and leaves the
-database alone; an older Worker ignores added columns and tables. Never roll back to a version from before
-2026-12-18: it reads the frozen Durable Objects, not Postgres.
+### Roll back the Worker
 
-**Planned, not in place:** Workers Builds deploying `cf/` from `main` (#549). Migrations will then have to
-run before the merge. The dashboard moves to its own Worker after that (#550).
+Without `--env staging`, Wrangler acts on **production**. List the versions of the Worker that is broken, pick
+one that is known to be good, and roll back to it by ID.
+
+Staging:
+
+```bash
+(cd cf && npx wrangler deployments list --env staging)
+(cd cf && npx wrangler rollback <version-id> --env staging)
+```
+
+Production:
+
+```bash
+(cd cf && npx wrangler deployments list)
+(cd cf && npx wrangler rollback <version-id>)
+```
+
+This leaves the database alone; an older Worker ignores added columns and tables. Never roll back to a
+version that reads the frozen Durable Objects instead of Postgres. In production, that is any version
+from before the cutover on 2026-12-18.
 
 ## Which health probe to use
 

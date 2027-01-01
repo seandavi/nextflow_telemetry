@@ -61,8 +61,9 @@ Staging deploys with `npm run deploy` (`wrangler deploy --env staging`), product
 `npm run deploy:production` (`wrangler deploy`). Production has
 served from PlanetScale through Hyperdrive since the M8 cutover on 2026-12-18 (#378). Nothing
 deploys `cf/` automatically; #549 plans that. New Cron Triggers take about 10 minutes to start firing after a
-deploy; the sweep's outage grace covers the gap. Roll back a bad deploy with
-`npx wrangler rollback`, never to a version from before the cutover.
+deploy; the sweep's outage grace covers the gap. To roll back a bad deploy, follow
+[the steps for that environment](../deploy/DEPLOY.md#roll-back-the-worker): without `--env staging`, Wrangler
+rolls back production.
 
 **Health probes:** `GET /health` is a fixed reply that always says `"database": "Connected"`, so it only
 shows that the Worker answers. `GET /health/db` queries the database through Hyperdrive: 200 with
