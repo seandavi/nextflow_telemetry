@@ -7,12 +7,14 @@ import subprocess
 import httpx
 import pytest
 
-from nextflow_telemetry.etl import bucketed, cli, deliver, publish, specs, v2
-
+# Each test imports the package itself: the database fixtures drop it from sys.modules, and a patch
+# on a module imported up here would then miss the copy that cli imports.
 HELD = [("cmgd_humann4a1", "2.3.0"), ("cmgd_humann4a2", "2.4.2")]
 
 
 def test_holds_are_the_humann4_registrations_and_each_has_caveats():
+    from nextflow_telemetry.etl import specs
+
     assert set(specs.RELEASE_HOLDS) == set(HELD)
     for key in HELD:
         text = " ".join(specs.CAVEATS[key])
@@ -26,6 +28,8 @@ def test_holds_are_the_humann4_registrations_and_each_has_caveats():
 def test_held_registration_is_not_built_or_synced(tmp_path, monkeypatch, key, command, args):
     import cdsci.lake
 
+    from nextflow_telemetry.etl import bucketed, cli, publish, v2
+
     def no(*a, **k):
         raise AssertionError("a held registration must be refused first")
     for obj, name in ((cdsci.lake, "lake_connect"), (v2, "registrations"), (subprocess, "run"),
@@ -38,6 +42,8 @@ def test_held_registration_is_not_built_or_synced(tmp_path, monkeypatch, key, co
 
 
 def test_bucketed_sync_still_runs_for_other_registrations(tmp_path, monkeypatch, capsys):
+    from nextflow_telemetry.etl import bucketed, cli
+
     monkeypatch.setattr(bucketed, "sync_commands", lambda *a: [["rclone", "copy"]])
     cli.main(["bucketed", "--registration", "cmgd_mpa4.2/2.3.0", "--sync", "--dry-run",
               "--out", str(tmp_path)])
@@ -47,6 +53,8 @@ def test_bucketed_sync_still_runs_for_other_registrations(tmp_path, monkeypatch,
 @pytest.mark.parametrize(("key", "warns"), [*((k, True) for k in HELD),
                                             (("cmgd_mpa4.2", "2.3.0"), False)])
 def test_deliver_warns_but_builds(tmp_path, monkeypatch, capsys, key, warns):
+    from nextflow_telemetry.etl import cli, deliver, v2
+
     monkeypatch.setattr(httpx, "Client", lambda **k: httpx.MockTransport(lambda r: None))
     monkeypatch.setattr(v2, "registrations", lambda c: [v2.Registration(1, *key, {})])
     monkeypatch.setattr(v2, "jobs", lambda c, reg: [])
