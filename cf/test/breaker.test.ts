@@ -262,6 +262,59 @@ describe("breaker", () => {
     expect(await breaker()).toMatchObject({ state: "closed" });
   });
 
+  /** MARK_COMPLETE as nf-client's shutdown watchdog replays it: no task_id. */
+  const replay = (run: string, tag: string) =>
+    weblog(run, "process_completed", { trace: { process: "MARK_COMPLETE", tag, status: "COMPLETED" } });
+
+  it("closes on a probe's replayed MARK_COMPLETE when every earlier event was lost, and the original still lands", async () => {
+    await seed(2);
+    await openAndWait();
+    const probe = await launch("alpine");
+    const tag = probe.jobs[0].sample_id;
+    await replay(probe.run_name, tag);
+    expect(await breaker()).toMatchObject({ state: "closed", failed_launches: 0, probe_run: null });
+    expect(await sql(`select 1 from task_events`)).toEqual([]);
+    await exit(probe.run_name, 143);
+    expect(await breaker()).toMatchObject({ state: "closed", failed_launches: 0, wait_seconds: null });
+    await weblog(probe.run_name, "process_completed", { trace: { task_id: 7, process: "MARK_COMPLETE", tag, status: "COMPLETED" } });
+    expect(await sql(`select run_name, task_id from task_events`)).toEqual([{ run_name: probe.run_name, task_id: "7" }]);
+    expect((await jobs()).map((j) => j.status).sort()).toEqual(["completed", "pending"]);
+  });
+
+  it("counts a replayed MARK_COMPLETE once per run, and not when it completes nothing", async () => {
+    await seed(4);
+    const run = await launch("alpine", 2);
+    await failLaunch("alpine", 1);
+    await replay(run.run_name, "no-such-sample");
+    expect(await breaker()).toMatchObject({ failed_launches: 1 });
+    await replay(run.run_name, run.jobs[0].sample_id);
+    expect(await breaker()).toMatchObject({ failed_launches: 0 });
+    await failLaunch("alpine", 1);
+    await replay(run.run_name, run.jobs[1].sample_id);
+    await weblog(run.run_name, "process_submitted", { trace: { task_id: 1, process: "p", status: "SUBMITTED" } });
+    await weblog(run.run_name, "started");
+    await exit(run.run_name, 143);
+    expect(await breaker()).toMatchObject({ state: "closed", failed_launches: 1 });
+  });
+
+  it.each([
+    ["was closed by a Worker without breakers", (r: string) =>
+      sql(`update runs set status = 'failed', completed_at = now(), claim_expires_at = null, submit_deadline = null,
+                  liveness_deadline = null where run_name = $1`, [r])],
+    ["is missing", () => sql(`update cluster_breakers set probe_run = 'gone'`)],
+  ])("probes again when the probe's run %s", async (_, strand) => {
+    await seed(4);
+    await openAndWait();
+    const stranded = await launch("alpine");
+    await strand(stranded.run_name);
+    const next = await launch("alpine");
+    expect(next.jobs).toHaveLength(1);
+    expect(await breaker()).toMatchObject({ state: "open", probe_run: next.run_name });
+    expect(await refusal()).toBe(`circuit breaker open: waiting for probe ${next.run_name}`);
+    await weblog(next.run_name, "started");
+    expect(await breaker()).toMatchObject({ state: "closed" });
+  });
+
   it("stays open on a task event of a run that launched before it opened, and closes when a queued one launches", async () => {
     await seed(4);
     const old = await launch("alpine", 1);

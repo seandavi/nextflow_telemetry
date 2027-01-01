@@ -270,8 +270,11 @@ so a sample that breaks the launch still ends in dead letter.
   the next claim gets one sample as a probe, preferring a job with few failed launches over a high
   priority. Only one probe is in flight at a time. If it ends without launching, the wait doubles, up
   to 4 hours. Any run that launches on the cluster closes the breaker, on the first sign of its launch:
-  `started`, a task event, `completed` or a wrapper exit of 0. A non-zero exit after 10 minutes with none
+  `started`, a task event, a `MARK_COMPLETE` that completes a sample (also the shutdown watchdog's replay,
+  which has no `task_id`), `completed` or a wrapper exit of 0. A non-zero exit after 10 minutes with none
   of these uses a retry but is no proof of a launch, so a probe that ends that way doubles the wait.
+  If the probe's run is gone or closed but the breaker still waits for it (a rolled-back Worker closed
+  it), the next claim is a new probe.
 - **held**: opened by an admin (`POST /admin/breakers/{cluster}/open`, optional `{"reason": …}`). No
   probes, and a launch doesn't close it; only `POST /admin/breakers/{cluster}/close` does.
 

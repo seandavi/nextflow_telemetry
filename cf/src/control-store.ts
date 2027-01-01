@@ -782,25 +782,31 @@ export class ControlStore {
       trace && (event === "process_submitted" || event === "process_started" || event === "process_completed")
         ? pgText(trace.task_id)
         : null;
+    const completes =
+      event === "process_completed" &&
+      (pgText(trace?.process) ?? "").endsWith("MARK_COMPLETE") &&
+      trace?.status === "COMPLETED"
+        ? sampleId
+        : null;
     await tx(this.db, async () => {
       // Asked before completeSample: this can lock the run, and runs lock before jobs.
-      const firstTask = taskId !== null && (await this.launchIsNews(runName));
+      const firstSign = (taskId !== null || completes !== null) && (await this.launchIsNews(runName));
       if (event === "started") {
         await this.markRunning(runName, pgText(body.runId ?? body.run_id));
         await this.db.query(`update runs set started_payload = $2::jsonb where run_name = $1`, [runName, pgJson(body)]);
-      } else if (
-        event === "process_completed" &&
-        sampleId &&
-        trace &&
-        (pgText(trace.process) ?? "").endsWith("MARK_COMPLETE") &&
-        trace.status === "COMPLETED"
-      ) {
+      } else if (completes !== null) {
         // Marked complete the moment the sentinel lands, not at run close, so dashboards move in real time.
-        await this.completeSample(runName, sampleId);
+        const accepted = await this.completeSample(runName, completes);
+        if (firstSign && accepted && taskId === null) {
+          // nf-client's shutdown watchdog replays it without a task_id, so that the original can still
+          // land. With no task row to show the launch, started_at does; a late `started` overwrites it.
+          await this.db.query(`update runs set started_at = now() where run_name = $1`, [runName]);
+          await this.launched(runName);
+        }
       }
       if (trace && taskId !== null) {
         await this.insertTaskEvent(runName, event, body, trace, sampleId, taskId);
-        if (firstTask) await this.launched(runName); // `started` was lost, or is late
+        if (firstSign) await this.launched(runName); // `started` was lost, or is late
       }
       if (event === "completed") {
         await this.db.query(`update runs set completed_payload = $2::jsonb where run_name = $1`, [runName, pgJson(body)]);
@@ -1120,14 +1126,16 @@ export class ControlStore {
   /**
    * MARK_COMPLETE sentinel. Never flips an already-terminal job or one a sweep moved off the run.
    * The tag is whichever key the run was handed, md5 or readset id; the run scopes the match.
+   * False when it completed nothing.
    */
-  private async completeSample(runName: string, tag: string): Promise<void> {
-    await this.db.query(
+  private async completeSample(runName: string, tag: string): Promise<boolean> {
+    const n = await this.count(
       `update jobs set status = 'completed', completed_at = now()
         where run_name = $1 and status not in ('completed', 'failed')
           and (sample_id = $2 or sample_id in (select sample_id from samples where readset_id = $2))`,
       [runName, tag],
     );
+    return n > 0;
   }
 
   /** Any wrapper sign of life: stamp the heartbeat and, on an open run, make liveness the only deadline. */
@@ -1275,7 +1283,15 @@ export class ControlStore {
     if (b.state === "closed") return { refused: null, probe: false };
     // These go out in a header: ASCII only, so no stored text.
     if (b.state === "held") return { refused: "circuit breaker held open by an admin", probe: false };
-    if (b.probe_run !== null) return { refused: `circuit breaker open: waiting for probe ${b.probe_run}`, probe: false };
+    if (b.probe_run !== null) {
+      // Not locked: a close locks the run first and then waits for this breaker row, so its run still reads as open here.
+      const run = await this.first(`select status from runs where run_name = $1`, [b.probe_run]);
+      if (run && !RUN_TERMINAL.includes(run.status)) {
+        return { refused: `circuit breaker open: waiting for probe ${b.probe_run}`, probe: false };
+      }
+      // A Worker without breakers (a rollback) closed the probe, so nothing else will clear it.
+      await this.db.query(`update cluster_breakers set probe_run = null, updated_at = now() where cluster = $1`, [cluster]);
+    }
     if (b.waiting) return { refused: `circuit breaker open: next probe at ${b.probe_at.toISOString()}`, probe: false };
     return { refused: null, probe: true };
   }
