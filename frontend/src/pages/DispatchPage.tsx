@@ -10,7 +10,7 @@ import KPICard from '../components/KPICard'
 import SectionHeader from '../components/SectionHeader'
 import Panel from '../components/Panel'
 import PageWrap from '../components/PageWrap'
-import type { DispatchBatchResponse, ReconcileResult, RequeueResult, RequeueDlqResult, WatchdogResult, WorkflowResponse } from '../types'
+import type { DispatchBatchResponse, ReconcileResult, RequeueDlqResult, WorkflowResponse } from '../types'
 
 function DispatchBatchPanel() {
   const [wfId,      setWfId]      = useState('')
@@ -137,39 +137,6 @@ function SubmittedPanel() {
   )
 }
 
-function RequeuePanel() {
-  const [result,  setResult]  = useState<RequeueResult | null>(null)
-  const [loading, setLoading] = useState(false)
-
-  function run() {
-    setLoading(true)
-    api.dispatch.requeueExpired()
-      .then(r => { setResult(r); setLoading(false) })
-      .catch(e => { console.error(e); setLoading(false) })
-  }
-
-  return (
-    <Panel>
-      <SectionHeader title="POST /dispatch/requeue-expired"
-        sub="Reset claimed runs not confirmed within 5 min back to pending — safe to call from cron" />
-      <div style={{ display: 'flex', flexDirection: 'column', gap: 14, maxWidth: 480 }}>
-        <div style={{ fontSize: 13, color: T.muted, lineHeight: 1.6 }}>
-          Finds <code style={{ fontFamily: 'DM Mono, monospace', color: T.accent }}>workflow_run</code>{' '}
-          records stuck in <Badge label="claimed" variant="neutral" /> for &gt;5 minutes,
-          marks them <Badge label="expired" variant="error" />, and resets associated jobs to{' '}
-          <Badge label="pending" variant="neutral" />.
-        </div>
-        <div><Btn onClick={run} disabled={loading}>{loading ? 'Scanning…' : 'Run Requeue'}</Btn></div>
-        {result && (
-          <div style={{ display: 'flex', gap: 12 }}>
-            <KPICard label="Runs requeued" value={result.requeued_runs} accent={T.green} />
-          </div>
-        )}
-      </div>
-    </Panel>
-  )
-}
-
 function ReconcilePanel() {
   const [result,  setResult]  = useState<ReconcileResult | null>(null)
   const [loading, setLoading] = useState(false)
@@ -224,7 +191,7 @@ function RequeueDlqPanel() {
           <Badge label="pending" variant="neutral" /> (clears{' '}
           <code style={{ fontFamily: 'DM Mono, monospace', color: T.accent }}>retry_count</code>,{' '}
           <code style={{ fontFamily: 'DM Mono, monospace', color: T.accent }}>run_name</code>, failure fields)
-          and marks the dead-letter rows resolved. All-or-nothing — there is no per-job filter.
+          and marks the dead-letter rows resolved. This button requeues all of them; the API also takes workflow, collection and job filters.
           Fix the root cause first, or the jobs just re-fail and re-dead-letter.
         </div>
         <div><Btn onClick={run} disabled={loading}>{loading ? 'Requeuing…' : 'Requeue Dead-Letter'}</Btn></div>
@@ -239,57 +206,12 @@ function RequeueDlqPanel() {
   )
 }
 
-function WatchdogPanel() {
-  const [minutes, setMinutes] = useState('15')
-  const [result,  setResult]  = useState<WatchdogResult | null>(null)
-  const [loading, setLoading] = useState(false)
-
-  function run() {
-    setLoading(true)
-    const m = Number(minutes)
-    api.admin.heartbeatWatchdog(Number.isFinite(m) && m > 0 ? m : undefined)
-      .then(r => { setResult(r); setLoading(false) })
-      .catch(e => { console.error(e); setLoading(false) })
-  }
-
-  return (
-    <Panel>
-      <SectionHeader title="POST /admin/heartbeat-watchdog"
-        sub="Fail zombie 'running' runs that stopped heartbeating — the SLURM walltime/OOM backstop; safe to call from cron" />
-      <div style={{ display: 'flex', flexDirection: 'column', gap: 14, maxWidth: 560 }}>
-        <div style={{ fontSize: 13, color: T.muted, lineHeight: 1.6 }}>
-          Finds <Badge label="running" variant="neutral" /> runs whose last{' '}
-          <code style={{ fontFamily: 'DM Mono, monospace', color: T.accent }}>heartbeat</code>{' '}
-          is older than the window, marks them <Badge label="failed" variant="error" />, and sweeps
-          their jobs through retry / dead-letter. Queued{' '}
-          <Badge label="submitted" variant="neutral" /> runs (no heartbeat by design) are left alone.
-        </div>
-        <div style={{ display: 'flex', gap: 10, alignItems: 'flex-end' }}>
-          <Input label="Stale after (min)" value={minutes} onChange={setMinutes} type="number" mono />
-          <Btn onClick={run} disabled={loading}>{loading ? 'Scanning…' : 'Run Watchdog'}</Btn>
-        </div>
-        {result && (
-          <div style={{ display: 'flex', gap: 12 }}>
-            <KPICard label="Runs failed" value={result.stale_runs_failed}
-              sub={`no heartbeat > ${result.stale_after_minutes}m`} accent={result.stale_runs_failed ? T.red : T.green}
-              status={result.stale_runs_failed ? 'bad' : 'ok'} statusLabel={result.stale_runs_failed ? 'Stale runs failed' : 'None stale'} />
-            <KPICard label="Jobs swept" value={result.jobs_swept.toLocaleString()}
-              sub="retry / dead-letter" accent={T.amber} />
-          </div>
-        )}
-      </div>
-    </Panel>
-  )
-}
-
-type Tab = 'dispatch' | 'submitted' | 'requeue' | 'reconcile' | 'requeue-dlq' | 'watchdog'
+type Tab = 'dispatch' | 'submitted' | 'reconcile' | 'requeue-dlq'
 const TABS: Array<{ id: Tab; label: string }> = [
   { id: 'dispatch',    label: 'Dispatch Batch'      },
   { id: 'submitted',   label: 'Confirm Submitted'   },
-  { id: 'requeue',     label: 'Requeue Expired'     },
   { id: 'requeue-dlq', label: 'Requeue Dead-Letter' },
   { id: 'reconcile',   label: 'Reconcile Jobs'      },
-  { id: 'watchdog',    label: 'Heartbeat Watchdog'  },
 ]
 
 export default function DispatchPage() {
@@ -303,7 +225,7 @@ export default function DispatchPage() {
         <div>
           <h1 style={{ fontSize: 20, fontWeight: 700, color: T.text }}>Dispatch & Admin</h1>
           <div style={{ fontSize: 13, color: T.muted, marginTop: 4 }}>
-            Claim batches, confirm submissions, requeue expired claims, reconcile jobs
+            Claim batches, confirm submissions, requeue dead-lettered jobs, reconcile jobs
           </div>
         </div>
         <Panel>
@@ -345,7 +267,7 @@ export default function DispatchPage() {
       <div>
         <h1 style={{ fontSize: 20, fontWeight: 700, color: T.text }}>Dispatch & Admin</h1>
         <div style={{ fontSize: 13, color: T.muted, marginTop: 4 }}>
-          Claim batches, confirm submissions, requeue expired claims, reconcile jobs
+          Claim batches, confirm submissions, requeue dead-lettered jobs, reconcile jobs
         </div>
       </div>
       <div style={{ display: 'flex', gap: 2, borderBottom: `1px solid ${T.border}` }}>
@@ -361,10 +283,8 @@ export default function DispatchPage() {
       </div>
       {tab === 'dispatch'  && <DispatchBatchPanel />}
       {tab === 'submitted' && <SubmittedPanel />}
-      {tab === 'requeue'     && <RequeuePanel />}
       {tab === 'requeue-dlq' && <RequeueDlqPanel />}
       {tab === 'reconcile'   && <ReconcilePanel />}
-      {tab === 'watchdog'    && <WatchdogPanel />}
     </PageWrap>
   )
 }

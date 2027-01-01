@@ -24,7 +24,7 @@ curl -s "$API/api/workflows?status=active" | python3 -m json.tool     # which pk
 curl -s "$API/api/workflows/<pk>/job-summary" | python3 -m json.tool  # counts
 curl -s "$API/api/admin/dispatchability" | python3 -m json.tool       # is it even being claimed
 curl -s "$API/api/admin/breakers" | python3 -m json.tool             # is a cluster cut off after failed launches (#560)
-curl -s "$API/api/runs/?limit=80" | python3 -c 'import sys,json;from collections import Counter;r=json.load(sys.stdin);print(Counter(x["classification"] for x in r))'
+curl -s "$API/api/runs?limit=80" | python3 -c 'import sys,json;from collections import Counter;r=json.load(sys.stdin)["runs"];print(Counter(x["classification"] for x in r))'
 ```
 
 ## Fleet health report (read-only, unattended-safe)
@@ -144,11 +144,17 @@ was killed, not a task.
   Cluster inventory for the `ssh` alias + user): `sacct -j <driver_jobid> --format=JobID,State,ExitCode,MaxRSS,ReqMem`. Exit `1:0` / `OUT_OF_MEMORY` → bump driver mem in the
   client yaml (`submission.defaults.mem`) and resubmit.
 
-### `stalled` (non-terminal, heartbeat > 15 min old)
-Driver alive in SLURM but not heart-beating, or hung.
-- `squeue -j <jobid>` — if PENDING, it's queue wait (cluster busy), not a bug; the
-  gap between `submitted` and `running` IS the scheduler queue wait.
-- If RUNNING but silent, check the wrapper's captured stdout (`wrapper_output_log`).
+### `queued` (claimed or submitted, no heartbeat yet)
+The driver job is waiting in the scheduler queue (`squeue -j <jobid>` says PENDING).
+That is queue wait, not a bug, for up to 7 days.
+
+### `stalled` (non-terminal, last signal > 15 min old)
+The sweep fails a run 10 min after its last heartbeat, so a run shouldn't get this far.
+- `last_heartbeat_at` is set: the deadline passed and nothing closed the run. Check the
+  sweep (**Deadlines and the sweep** below).
+- `last_heartbeat_at` is null: Nextflow started but the wrapper never sent a heartbeat.
+  Only the 7-day submit deadline applies. Check `squeue -j <jobid>` and the wrapper's
+  captured stdout (`wrapper_output_log`).
 
 ### stuck `pending` (dispatchability says so)
 No active daemon claims this workflow_id.
@@ -181,18 +187,76 @@ fixed; closed issues stay in the ledger.
   `docker run --rm <image> which <script>.py` and `--help`. Fix: rename the
   vendored script to something unique (e.g. `cmgd_*`).
 
+## Deadlines and the sweep
+
+Every open run has one deadline. A Cron Trigger on the Worker closes the overdue ones
+every minute (`sweepDeadlines` in `cf/src/control-store.ts`). There is nothing to trigger by hand:
+`/dispatch/requeue-expired`, `/admin/expire-stale-runs` and `/admin/heartbeat-watchdog`
+do nothing and answer 200 with zeros, which looks like "nothing was stale".
+
+| Run | Deadline | When it passes |
+|---|---|---|
+| `claimed`, no heartbeat | `claimed_at` + 5 min | run `expired`, jobs back to `pending`, no retry used |
+| `submitted`, or `running` with no heartbeat | `submitted_at` + 7 days (`started_at` if it was never confirmed submitted) | run `failed`, jobs retried or dead-lettered |
+| any, once it has a heartbeat | `last_heartbeat_at` + 10 min | run `failed`, jobs retried or dead-lettered |
+
+The windows are `CLAIM_TTL_MINUTES`, `SUBMIT_BACKSTOP_HOURS` and `LIVENESS_MINUTES` in
+`cf/wrangler.jsonc`. A closed run's `slurm_reason` says which deadline closed it.
+
+**Inspect (read-only).** The API doesn't return the deadlines; work them out from the timestamps:
+
+```bash
+for s in claimed submitted running; do
+  curl -s "$API/api/runs?status=$s&limit=500" | python3 -c '
+import sys, json
+for r in json.load(sys.stdin)["runs"]:
+    print(r["run_name"], r["status"], *(f"{k}={r[k]}" for k in ("claimed_at", "submitted_at", "started_at", "last_heartbeat_at")))'
+done; date -u +now=%FT%TZ
+```
+
+With SQL access to the Worker's Postgres, read them directly:
+
+```sql
+select now() - last_swept_at as since_last_sweep from deadline_sweep;  -- healthy: about a minute or less
+select run_name, status, claim_expires_at, submit_deadline, liveness_deadline from runs
+ where least(claim_expires_at, submit_deadline, liveness_deadline) < now() - interval '2 minutes';  -- healthy: no rows
+```
+
+**A run is more than 2 min overdue.** Watch the Worker for a few minutes: `cd cf && npx wrangler tail`
+(needs `CLOUDFLARE_API_TOKEN`, see `cf/README.md`). Each sweep is a `* * * * *` scheduled event;
+one that finds nothing due logs nothing else.
+- No `* * * * *` event: the Cron Trigger isn't firing. It can take about 10 min to start after
+  a deploy. Otherwise check the Worker's Cron Triggers in the Cloudflare dashboard.
+- The event ends in an exception: usually the database. Check `GET /api/health/db`.
+- `deadline.sweep.transition_failed <run>`: closing that run fails; the others still go through.
+- `deadline.sweep` with `"skipped":true` every minute: another transaction holds the `deadline_sweep` row.
+- `deadline.sweep.grace`: sweeps had stopped for over 10 min, so the first one back moved every
+  deadline out by the gap. Those runs close later than the table says; that is intended.
+
+Report a missing sweep; redeploying the Worker is the owner's call. To free one run
+meanwhile, use `close-run` below.
+
 ## Recovery actions
 
 **These mutate dispatch state — never run them in an unattended report.** Reserve
-for a human-driven recovery; after any of them, confirm via `job-summary`.
+for a human-driven recovery; after any of them, confirm via `job-summary`. They need
+the operator token (401 without it).
 
 ```bash
 API=https://nf-telemetry.seandavi.workers.dev
-curl -s -X POST "$API/api/admin/requeue-dead-letter"             # DLQ → pending
-curl -s -X POST "$API/api/admin/expire-stale-runs?older_than_hours=2"  # close zombies, sweep
-curl -s -X POST "$API/api/admin/reset-running"                   # last resort: running → pending
-curl -s -X POST "$API/api/admin/breakers/<cluster>/close"        # cluster fixed: claim now, don't wait for the probe
+export NF_OPERATOR_TOKEN=$(gcloud secrets versions access latest --secret=cdsci-nf-telemetry-v2-api-token --project=cdsci-infra)
+op() { curl -s -X POST -H "Authorization: Bearer $NF_OPERATOR_TOKEN" -H "Content-Type: application/json" "$@"; }
+
+op "$API/api/admin/requeue-dead-letter" -d '{"workflow_pk": <pk>}'   # DLQ → pending; also collection, job_ids; no body = every version's
+op "$API/api/admin/close-run" -d '{"run_name": "<run_name>"}'        # one dead run the sweep hasn't closed
+op "$API/api/admin/breakers/<cluster>/close"                         # cluster fixed: claim now, don't wait for the probe
+op "$API/api/admin/reset-running?workflow_pk=<pk>"                   # last resort: all running AND failed jobs → pending
 ```
+- `close-run`: first check with `squeue -j <executor_job_id>` that the driver job is gone; this
+  doesn't cancel it. The run is marked `completed`, and its unfinished jobs use a retry or go to the DLQ.
+- `reset-running` takes the jobs away from live runs too, so their samples get processed
+  twice. Use it only when none of that workflow's runs is alive.
+
 After requeue/reset, run `reconcile-jobs` is NOT needed (jobs already exist); the
 daemon will reclaim on its next poll. Confirm via job-summary.
 

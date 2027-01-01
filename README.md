@@ -99,7 +99,8 @@ BioProject, an SRA Study, or a manually-tagged cohort. Each cohort shows:
   ([ADR 0002](docs/adr/0002-run-death-classification.md)), and per-run detail.
 - **Infrastructure**: the daemon fleet, active vs stale, from daemon heartbeats.
 - **Dispatch & Admin**: operator buttons that make the live dispatch and admin calls
-  (claim a batch, report submitted, requeue expired or dead-lettered jobs, reconcile).
+  (claim a batch, report submitted, requeue dead-lettered jobs, reconcile). Expired claims
+  and dead runs need no button: the Worker closes them every minute.
 
 ---
 
@@ -321,7 +322,7 @@ Postgres with the same wire paths as the Worker in `cf/`, whose endpoint status 
 | Telemetry ingest | `POST /telemetry` (Nextflow `-with-weblog`) |
 | Run-lifecycle events | `POST /api/runs/{run_name}/event` (wrapper, pipeline hooks, daemon sacct polling) |
 | Health | `GET /health`, `GET /api/health` |
-| Dispatch | `POST /dispatch/batch`, `/dispatch/submitted`, `/dispatch/requeue-expired` |
+| Dispatch | `POST /dispatch/batch`, `/dispatch/submitted` |
 | Samples | `GET/POST /samples`, `POST /samples/bulk` (NDJSON or TSV), `GET /samples/{id}`, `GET /samples/by-srr/{srr}`, `GET /samples/by-biosample/{id}` |
 | Workflows | `GET/POST /workflows`, `PATCH /workflows/{pk}/status`, `/revision`, `GET /workflows/{pk}/job-summary`, `/jobs` |
 | Cohorts | `GET /cohorts`, `/cohorts/{id}/summary`, `/cohorts/{id}/failures` |
@@ -329,7 +330,7 @@ Postgres with the same wire paths as the Worker in `cf/`, whose endpoint status 
 | Task logs | `POST /task-logs`, `GET /task-logs/{run_name}/{task_hash}` |
 | Daemons | `GET /daemons/`, `PUT /daemons/heartbeat` |
 | Curated | `GET/POST /curated/studies`, `/curated/samples` |
-| Admin | `POST /admin/reconcile-jobs`, `/admin/close-run`, `/admin/requeue-dead-letter`, `/admin/job-priority`, `GET /admin/dead-letter`, `/admin/stats`; `POST /admin/expire-stale-runs` and `/admin/heartbeat-watchdog` are deprecated no-ops (deadlines are per run) |
+| Admin | `POST /admin/reconcile-jobs`, `/admin/close-run`, `/admin/requeue-dead-letter`, `/admin/job-priority`, `GET /admin/dead-letter`, `/admin/stats`; `POST /admin/expire-stale-runs`, `/admin/heartbeat-watchdog` and `/dispatch/requeue-expired` are deprecated no-ops: don't call them (each run has a deadline, checked every minute) |
 | Submissions | `POST /submissions` (study by accession), `GET /submissions/{submission_id}` |
 | Auth | `GET /auth/login`, `/auth/callback`, `/auth/me`, `POST /auth/logout` (Google OAuth) |
 

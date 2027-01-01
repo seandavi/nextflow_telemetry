@@ -14,9 +14,7 @@ import type {
   RunningProcessesResponse,
   DispatchBatchResponse,
   ReconcileResult,
-  RequeueResult,
   RequeueDlqResult,
-  WatchdogResult,
   DispatchabilityResult,
   SampleResponse,
   SampleListResponse,
@@ -146,14 +144,11 @@ export const api = {
     batch:          (workflow_id?: string, limit?: number) =>
       post<DispatchBatchResponse>('/dispatch/batch', { workflow_id, limit }),
     submitted:      (body: SubmittedRequest) => post<void>('/dispatch/submitted', body),
-    requeueExpired: () => post<RequeueResult>('/dispatch/requeue-expired'),
   },
 
   admin: {
     reconcile: () => post<ReconcileResult>('/admin/reconcile-jobs'),
     requeueDeadLetter: () => post<RequeueDlqResult>('/admin/requeue-dead-letter'),
-    heartbeatWatchdog: (staleAfterMinutes?: number) =>
-      post<WatchdogResult>(`/admin/heartbeat-watchdog${staleAfterMinutes != null ? `?stale_after_minutes=${staleAfterMinutes}` : ''}`),
     dispatchability: () => get<DispatchabilityResult>('/admin/dispatchability'),
   },
 
