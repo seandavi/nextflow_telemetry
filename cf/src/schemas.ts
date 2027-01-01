@@ -67,13 +67,31 @@ export const WorkflowStatusRequest = z.object({ status: z.enum(["active", "pause
 export const WorkflowRevisionRequest = z.object({ revision: z.string() });
 
 export const RunEventType = z.enum(["wrapper_started", "pre_nextflow", "heartbeat", "wrapper_exited", "slurm_state"]);
-export const RunEvent = z.looseObject({
-  type: RunEventType,
+/** Stored as `last_known_slurm_state` and `slurm_reason`; an event without a reason clears the reason. */
+export const SlurmStateEvent = z.looseObject({
+  type: z.literal("slurm_state"),
+  utc_time: iso.optional(),
+  state: z.string().regex(/[^\s\0]/).describe("SLURM job state, e.g. PENDING or RUNNING"),
+  reason: z.string().nullish().describe("SLURM's reason for the state, e.g. Priority"),
+});
+export const WrapperEvent = z.looseObject({
+  type: RunEventType.exclude(["slurm_state"]),
   utc_time: iso.optional(),
   wait_seconds: z.number().optional(),
   exit_code: z.number().int().optional(),
-  slurm_state: z.string().optional(),
-  slurm_reason: z.string().optional(),
+});
+/** For the docs. The route checks only the SLURM variant, and accepts types it doesn't know (#66). */
+export const RunEvent = z.discriminatedUnion("type", [SlurmStateEvent, WrapperEvent]);
+
+/** The form of `POST /runs/{run}/event`; `event` is a JSON string inside it. */
+export const RunEventForm = z.object({
+  event: z.string().meta({
+    description: "A RunEvent as JSON",
+    contentMediaType: "application/json",
+    contentSchema: z.toJSONSchema(RunEvent),
+  }),
+  nextflow_log: z.file().optional().describe("Only with wrapper_exited; at most 16 MiB"),
+  wrapper_output_log: z.file().optional().describe("Only with wrapper_exited; at most 4 MiB"),
 });
 
 export const DaemonHeartbeatRequest = z.looseObject({
