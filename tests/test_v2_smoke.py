@@ -11,10 +11,18 @@ import pytest
 import yaml
 
 ROOT = Path(__file__).resolve().parent.parent
-_spec = importlib.util.spec_from_file_location("v2_smoke", ROOT / "scripts/v2_smoke.py")
-mod = importlib.util.module_from_spec(_spec)
-sys.modules["v2_smoke"] = mod  # @dataclass looks its module up
-_spec.loader.exec_module(mod)
+
+
+def _load(name: str, path: str):
+    spec = importlib.util.spec_from_file_location(name, ROOT / path)
+    module = importlib.util.module_from_spec(spec)
+    sys.modules[name] = module  # @dataclass and pydantic look their module up
+    spec.loader.exec_module(module)
+    return module
+
+
+mod = _load("v2_smoke", "scripts/v2_smoke.py")
+nf_client_config = _load("nf_client_config", "packages/nf_client/src/nf_client/config.py")
 
 LOCAL = "http://127.0.0.1:8787"
 STAGING_HOST = "nf-telemetry-staging.seandavi.workers.dev"
@@ -72,6 +80,12 @@ def effects(monkeypatch, tmp_path):
     f"https://{STAGING_HOST}",
     "127.0.0.1:8787",
     "http://127.0.0.1:8787/api",
+    "http://127.0.0.1:${SMOKE_PORT}",
+    "https://${SMOKE_HOST}",
+    "http://127.0.0.1:port",
+    "http://127.0.0.1:99999",
+    "http://127.0.0.1:",
+    "http://[::1",
     "",
 ])
 def test_refuses_before_any_side_effect(effects, capsys, command, url):
@@ -87,6 +101,31 @@ def test_disposable_host_cannot_name_production(effects, capsys, command, url):
     assert mod.main(["--url", url, *command], env) == 2
     assert effects == []
     assert "production host" in capsys.readouterr().err
+
+
+def test_placeholder_host_cannot_be_opted_in(effects):
+    env = NoCredentials(V2_DISPOSABLE_HOST="${smoke_host}")
+    assert mod.main(["--url", "https://${smoke_host}", "seed"], env) == 2
+    assert effects == []
+
+
+@pytest.mark.parametrize("url", [LOCAL, "http://[::1]:8787", "http://127.0.0.1:${SMOKE_PORT}"])
+def test_nf_client_loads_the_checked_target(effects, monkeypatch, url):
+    """Whatever passes the check is still the target after nf-client expands its YAML."""
+    monkeypatch.setenv("SMOKE_PORT", "1234@example.invalid")
+    monkeypatch.setenv("NF_OPERATOR_TOKEN", "contract-token")
+    loaded = []
+
+    def run(cmd, **_):
+        loaded.append(nf_client_config.ClientConfig.from_yaml(cmd[cmd.index("--config") + 1]))
+
+    monkeypatch.setattr(mod.subprocess, "run", run)
+    code = mod.main(["--url", url, "seed"], {})
+    for config in loaded:
+        for effective in (config.server_url, config.event_url, config.weblog_url):
+            assert httpx.URL(effective).host in ("127.0.0.1", "::1")
+            assert httpx.URL(effective).port == 8787
+    assert (code, len(loaded)) == ((2, 0) if "$" in url else (0, 3))
 
 
 def test_disposable_staging_can_be_seeded_but_not_reset(effects):

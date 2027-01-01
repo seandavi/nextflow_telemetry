@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import argparse
 import os
+import re
 import subprocess
 import sys
 import tempfile
@@ -29,6 +30,9 @@ from contract.support import LOOPBACK_HOSTS, PRODUCTION_HOSTS  # noqa: E402
 LOCAL_TOKEN = "contract-token"  # what `just v2-local` and `just pg-local` start with
 WORKFLOW_ID = "nf_testing"
 RUN_COLLECTION = "v2test"
+# Plain host[:port] only. nf-client expands ${NAME} in its YAML, so a placeholder let through here
+# could name another host after the check.
+AUTHORITY = re.compile(r"([A-Za-z0-9.-]+|\[[0-9A-Fa-f:.]+\])(:[0-9]+)?")
 
 
 class Refused(Exception):
@@ -47,12 +51,16 @@ class Target:
 
 
 def resolve_target(url: str, environ: Mapping[str, str], *, loopback_only: bool = False) -> Target:
-    parts = urlsplit(url)
+    try:
+        parts = urlsplit(url)
+        parts.port  # parsed on access: raises unless it is a number up to 65535
+    except ValueError as e:
+        raise Refused(f"v2_url must be scheme://host[:port], got {url!r}: {e}") from e
     host = (parts.hostname or "").rstrip(".")
     if host in PRODUCTION_HOSTS:
         raise Refused(f"refusing to run against production host {host}")
     if (
-        parts.scheme not in ("http", "https") or not host or "@" in parts.netloc
+        parts.scheme not in ("http", "https") or not AUTHORITY.fullmatch(parts.netloc)
         or parts.path not in ("", "/") or parts.query or parts.fragment
     ):
         raise Refused(f"v2_url must be scheme://host[:port], got {url!r}")
