@@ -11,7 +11,7 @@ with its state in PlanetScale Postgres through Hyperdrive since 2026-12-18
 |---|---|---|
 | ✓ | Control plane, submissions, historical metrics and the deadline sweep run in the Worker on Postgres | `cf/README.md` |
 | ✓ | Smoke tests can't write to production | #586 |
-| → | **Merged, not deployed (checked 2027-01-01):** run attribution by cluster (#579) and the circuit breaker (#582). Production's database was at `e5f2b8c4`; `main` needs `a7b4d0e6`. Migrate **before** the next Worker deploy | [`deploy/DEPLOY.md`](../deploy/DEPLOY.md#deploy-the-worker) |
+| → | **Merged and migrated (staging and production), Worker not deployed:** run attribution by cluster (#579) and the circuit breaker (#582) | [`deploy/DEPLOY.md`](../deploy/DEPLOY.md#deploy-the-worker) |
 | ○ | Planned: deploy from `main` with Workers Builds | #549 |
 | ○ | Planned: move the dashboard to its own Worker (today it is a container on onclappc02) | #550 |
 | ○ | Stop the v1 Python API, then move its hostname to the Worker; remove its code | #551, #595 |

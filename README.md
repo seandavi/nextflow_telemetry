@@ -399,9 +399,8 @@ change isn't live until someone deploys it.
 | Metadata source catalog | shared `pg_main` cluster on `onclappc02`, database `nf_telemetry` |
 | v1 API, retiring | `nf_telemetry_api` container on `onclappc02`, `nf-telemetry.cancerdatasci.org` (#551) |
 
-> **Migrate before the next Worker deploy.** `main` has PlanetScale migrations that production
-> didn't have on 2027-01-01 (#579 and the circuit breaker, #582). Deploying the Worker without them breaks
-> claims. The [deployment guide](deploy/DEPLOY.md#deploy-the-worker) has the order.
+> **Migrate before you deploy the Worker.** A Worker that is ahead of its database fails claims.
+> The [deployment guide](deploy/DEPLOY.md#deploy-the-worker) has the order.
 
 `just deploy-onclappc02` rebuilds only the retiring v1 API. It deploys neither the Worker nor the
 dashboard. [`deploy/onclappc02/README.md`](deploy/onclappc02/README.md) covers that host.

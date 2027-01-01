@@ -19,11 +19,9 @@ Nothing deploys automatically, so **merged is not deployed**.
 ## Deploy the Worker
 
 > [!IMPORTANT]
-> **Before the next Worker deploy, run the PlanetScale migration.** On 2027-01-01 production was at
-> revision `e5f2b8c4`. Two merged migrations were not applied yet: `f6a3c9d5` (#579, which cluster claimed
-> a run) and `a7b4d0e6` (#582, circuit breaker). Without them, the Worker on `main` fails claims, run
-> reads and run closes. Neither feature is live until both steps are done. Check `/health/db` for
-> the current state.
+> **Migrate before you deploy.** Compare the database's revision (`/health/db`) with the code's, and run
+> additive migrations first. A Worker that is ahead of its database fails claims, run reads and run
+> closes.
 
 Staging and production have separate databases, so one can be migrated when the other isn't. Finish
 [staging](#staging) before you start [production](#production). Run everything from the root of an

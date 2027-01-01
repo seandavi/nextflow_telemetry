@@ -18,7 +18,8 @@ Cross-repo skills (release, config, pipeline-change, ADRs) live in ../cmgd_home;
 services. Python stays for both Alembic chains, `nf-etl`, `nf-meta` and `nf-client`.
 
 Merged is not deployed: nothing deploys `cf/`, the dashboard or the clients automatically (#549 would
-deploy `cf/` from `main`). Deploy steps and what is pending: [`deploy/DEPLOY.md`](deploy/DEPLOY.md).
+deploy `cf/` from `main`). Deploy steps: [`deploy/DEPLOY.md`](deploy/DEPLOY.md). What is merged but not deployed:
+[`cf/STATUS.md`](cf/STATUS.md).
 
 ## Commands
 

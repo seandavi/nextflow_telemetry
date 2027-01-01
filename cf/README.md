@@ -34,11 +34,12 @@ nf-client · run_wrapper · nextflow -with-weblog
 ## Commands
 
 ```bash
+(cd cf && npm ci) # once, before anything below
 just worker-db    # Postgres on 127.0.0.1:55433: nf_telemetry (wrangler dev) and nf_cf_test (vitest)
-just v2-local     # worker-db + the Worker on :8787
-just contract     # contract suite against just v2-local, timers included
+just v2-local     # worker-db + the Worker on :8787; keeps running, so give it its own terminal
+just contract     # in another terminal: contract suite against just v2-local, timers included
 
-cd cf && npm ci
+cd cf
 npm test          # vitest on miniflare + that Postgres — the full job lifecycle
 npm run typecheck # not run by CI
 ```
@@ -52,10 +53,9 @@ The `just` recipes run from anywhere in the repo. `worker-db` and `v2-local` nee
 ## Deploy
 
 > [!IMPORTANT]
-> **Run the PlanetScale migration before the next Worker deploy.** The code on `main` needs
-> `f6a3c9d5` (#579) and `a7b4d0e6` (#582), which production didn't have on 2027-01-01. Without them,
-> claims and run closes fail. The steps are in
-> [`deploy/DEPLOY.md`](../deploy/DEPLOY.md#deploy-the-worker).
+> **Migrate before you deploy.** Compare the database's revision with the code's, and run additive
+> migrations first: a Worker that is ahead of its database fails claims and run closes. The steps are
+> in [`deploy/DEPLOY.md`](../deploy/DEPLOY.md#deploy-the-worker).
 
 Staging deploys with `npm run deploy` (`wrangler deploy --env staging`), production from main with
 `npm run deploy:production` (`wrangler deploy`). Production has
@@ -276,7 +276,7 @@ daemon and run wrapper touch.
 - Job: `pending → claimed → submitted → running → completed | failed`, dead-letter at retry budget.
 - Run: `claimed → submitted → running → completed | expired | failed`.
 - Claim TTL 5 min; a claim that expires burns no retry (nothing was attempted).
-- A failed launch burns no retry either, up to 3 times per job (new in v2, not deployed yet, see below).
+- A failed launch burns no retry either, up to 3 times per job (new in v2, see below).
 - `MARK_COMPLETE` sentinel completes a sample the moment it lands; a late one never flips a terminal job.
 - Sample identity is the content address of its sorted, deduplicated SRR set.
 - Collection membership rows are the truth, never a `metadata.cohort` key (ADR-0005).
@@ -284,9 +284,8 @@ daemon and run wrapper touch.
 
 ## Circuit breaker per cluster (#560)
 
-*Merged in #582, but not live on 2027-01-01: it needs its migration and then a Worker deploy
-([steps](../deploy/DEPLOY.md#deploy-the-worker)). It acts on a cluster only once that cluster's `nf-client`
-sends its name (#579).*
+*Added in #582; [`STATUS.md`](STATUS.md) says whether it is deployed. It acts on a cluster only once
+that cluster's `nf-client` sends its name (#579).*
 
 A **failed launch** is a wrapper that exits non-zero within 10 minutes of starting Nextflow
 (`duration_seconds`), when no `started` or task event arrived from Nextflow. Its jobs return to
