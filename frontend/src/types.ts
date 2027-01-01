@@ -278,20 +278,8 @@ export interface ReconcileResult {
   jobs_created: number
 }
 
-export interface RequeueResult {
-  requeued_runs: number
-}
-
 export interface RequeueDlqResult {
   requeued: number
-}
-
-export interface WatchdogResult {
-  checked_at: string
-  stale_after_minutes: number
-  stale_runs_failed: number
-  jobs_swept: number
-  runs: Array<{ run_name: string; last_signal_at: string | null; jobs_swept: number }>
 }
 
 export interface RunListItem {

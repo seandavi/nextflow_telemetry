@@ -1,4 +1,4 @@
-// Failure-triage (#120), server-side paging (#118) and API-outage (#587) regression checks: `npm run check`.
+// Failure-triage (#120), server-side paging (#118), API-outage (#587) and operator-action (#588) regression checks: `npm run check`.
 // Mounts the pages in happy-dom with a stubbed API and clicks through to the logs.
 import assert from 'node:assert/strict'
 import { Window } from 'happy-dom'
@@ -206,6 +206,38 @@ try {
     assert.match(text(), /50\+ tasks/)
     assert.doesNotMatch(text(), /Showing/)
   })
+
+  // --- dispatch: every tab is an action the Worker still performs; without sign-in, no actions ---
+  const { AuthProvider } = await vite.ssrLoadModule('/src/lib/auth.tsx')
+  const { default: DispatchPage } = await vite.ssrLoadModule('/src/pages/DispatchPage.tsx')
+  const withDispatch = async (check) => {
+    const root = createRoot(document.body.appendChild(document.createElement('div')))
+    act(() => root.render(h(AuthProvider, null, h(DispatchPage))))
+    await settle()
+    await check()
+    act(() => root.unmount())
+  }
+  const apiFetch = globalThis.fetch
+  RESPONSES['/auth/me'] = { email: 'op@example.org', role: 'admin' }
+  RESPONSES['/admin/requeue-dead-letter'] = { requeued: 4 }
+  RESPONSES['/admin/reconcile-jobs'] = { jobs_created: 7 }
+  await withDispatch(async () => {
+    const tabs = [...document.querySelectorAll('button[aria-pressed]')].map(b => b.textContent)
+    assert.deepEqual(tabs, ['Dispatch Batch', 'Confirm Submitted', 'Requeue Dead-Letter', 'Reconcile Jobs'])
+    await click('Requeue Dead-Letter')
+    act(() => [...document.querySelectorAll('button')].filter(b => b.textContent === 'Requeue Dead-Letter').at(-1).click())
+    await settle()
+    assert.match(text(), /Jobs requeued4/)
+    await click('Reconcile Jobs')
+    await click('Run Reconcile')
+    assert.match(text(), /Jobs created7/)
+  })
+  globalThis.fetch = async (url) => new URL(url, 'http://localhost').pathname === '/auth/me' ? new Response(null, { status: 404 }) : apiFetch(url)
+  await withDispatch(async () => {
+    assert.match(text(), /Operator actions are not available from the dashboard/)
+    assert.equal(document.querySelectorAll('button').length, 0, 'the read-only fallback (#176) offers no action')
+  })
+  globalThis.fetch = apiFetch
 
   // --- API outage: the app shell renders and claims nothing about health ---
   const stubbedFetch = globalThis.fetch
