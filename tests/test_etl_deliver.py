@@ -521,6 +521,7 @@ def test_samples_have_one_cmd_age_in_years(tmp_path, meta_lake):  # #288
     con.close()
     samples, _, _ = _olm_build(tmp_path / "none")
     assert "Not applicable" not in samples["RS.g"].values()
+    assert samples["RS.g"]["age_years"] == ""  # the column stays
 
 
 def test_metadata_attribution_follows_the_pinned_release(tmp_path, meta_lake):

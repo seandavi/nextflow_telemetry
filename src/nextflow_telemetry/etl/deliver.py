@@ -657,6 +657,8 @@ def metadata(samples: list[tuple[str, str, str | None, str | None]], olm: bool =
                         f"if(field = 'age_years', value, value_raw) FROM ({sql})").fetchall():
                     if value not in (None, ""):
                         cmd[key][name].add(value)
+                    elif name == "age_years":
+                        cmd[key].setdefault(name, set())  # empty cell, not a lost column
             else:
                 print("warning: no cMD metadata (no pinned release in lake.cmgd_meta)",
                       file=sys.stderr)
