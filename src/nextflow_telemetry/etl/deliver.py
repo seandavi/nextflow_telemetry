@@ -62,7 +62,7 @@ NOT_TOOLS = {"pipeline", "git_commit", "metaphlan_profile", "humann_bundle"}
 # Columns that hold unassigned abundance, not a feature (HUMAnN).
 UNASSIGNED = ("UNMAPPED", "UNINTEGRATED", "UNGROUPED")
 # cMD curation fields put first in samples.tsv when present; the rest follow sorted.
-FIRST_FIELDS = ("study_condition", "disease", "age", "age_years", "age_category", "sex",
+FIRST_FIELDS = ("study_condition", "disease", "age_years", "age_category", "sex",
                 "country", "subject_id", "body_site")
 QC_COLUMNS = ("reads_raw", "reads_decontaminated", "reads_surviving_fraction",
               "pipeline_version", "git_commit")
@@ -482,7 +482,9 @@ per sample (`readset_id`), one column per feature.
   append a path such as `manifest.json`). `genefamilies_url`: its HUMAnN gene families,
   unstratified (`_relab_unstratified`, `_stratified` and `_cpm` siblings sit next to it).
 - Every further column is a curatedMetagenomicData curation field, named and valued
-  exactly as the curation sheet gives it (several values are `;`-joined). Source:
+  exactly as the curation sheet gives it (several values are `;`-joined), except
+  `age_years`: one age in years, from the sheet's `age` and its unit, else its
+  `age_years`, and empty when neither is a number. Source:
   {cmd}.{olm}
 
 ## coverage.tsv.gz
@@ -648,10 +650,14 @@ def metadata(samples: list[tuple[str, str, str | None, str | None]], olm: bool =
                                 [(study, k, k) for study, k, _, _ in samples])
                 sql = publish._meta_select(publish.META_TABLES["sample_metadata_cmd"][1], sid,
                                            "deliver_samples")
+                # As the sheet has it, but one age in years: the view's pick of `age` and `age_years`.
                 for key, name, value in con.sql(
-                        f"SELECT sample_key, source_field, value_raw FROM ({sql})").fetchall():
+                        "SELECT sample_key, if(field = 'age_years', field, source_field), "
+                        f"if(field = 'age_years', value, value_raw) FROM ({sql})").fetchall():
                     if value not in (None, ""):
                         cmd[key][name].add(value)
+                    elif name == "age_years":
+                        cmd[key].setdefault(name, set())  # empty cell, not a lost column
             else:
                 print("warning: no cMD metadata (no pinned release in lake.cmgd_meta)",
                       file=sys.stderr)

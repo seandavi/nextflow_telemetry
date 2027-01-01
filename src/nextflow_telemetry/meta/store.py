@@ -467,12 +467,13 @@ def load_xref(con: duckdb.DuckDBPyConnection) -> int:
 
 # Value transforms named in field_map.unit_transform. Values stay VARCHAR; a mapped
 # field's "no value" spellings (cMD writes "Not applicable") become NULL.
-_NUM = "TRY_CAST(v.value_raw AS DOUBLE)"
+# 'NaN' and 'inf' cast to DOUBLE but are not numbers here.
+_NUM = "CASE WHEN isfinite(TRY_CAST(v.value_raw AS DOUBLE)) THEN TRY_CAST(v.value_raw AS DOUBLE) END"
 _MISSING = "('', 'na', 'n/a', 'not applicable', 'not available', 'unknown', 'missing')"
 TRANSFORM = f"""CASE WHEN m.field IS NOT NULL AND lower(trim(v.value_raw)) IN {_MISSING} THEN NULL
     ELSE CASE m.unit_transform
-    WHEN 'days_to_years' THEN round({_NUM} / 365.25, 2)::VARCHAR
-    WHEN 'to_years' THEN round({_NUM} / CASE lower(coalesce(v.value_unit, 'year'))
+    WHEN 'days_to_years' THEN round(({_NUM}) / 365.25, 2)::VARCHAR
+    WHEN 'to_years' THEN round(({_NUM}) / CASE lower(coalesce(v.value_unit, 'year'))
         WHEN 'month' THEN 12 WHEN 'week' THEN 365.25 / 7 WHEN 'day' THEN 365.25 ELSE 1 END, 2)::VARCHAR
     WHEN 'round2' THEN round({_NUM}, 2)::VARCHAR
     WHEN 'lower' THEN lower(trim(v.value_raw))
@@ -492,6 +493,8 @@ def views_sql(schema: str = S) -> dict[str, str]:
     return {
         # Every source's long rows, every release; `field` is the harmonized name
         # where field_map maps it (then `value` is converted), else the source's own.
+        # A cMD record gives its age twice (`age` + unit, `age_years`) and gets one age_years
+        # row: from `age` if that is numeric, else from `age_years`, else with a NULL value.
         "sample_values": f"""
             WITH v AS (
                 SELECT source, release, study_name AS study, sample_id AS sample,
@@ -521,10 +524,16 @@ def views_sql(schema: str = S) -> dict[str, str]:
                 FROM v
                 LEFT JOIN {s}.field_map m ON m.source = v.source AND m.source_field = v.source_field
                 LEFT JOIN {s}.country_iso2 c ON m.unit_transform = 'country_iso2'
-                     AND lower(c.name) = lower(trim(v.value_raw)))
+                     AND lower(c.name) = lower(trim(v.value_raw))),
+            -- only cMD's ages go through the window, not every source's rows
+            o AS (SELECT * FROM t WHERE NOT (source = 'cmd' AND field = 'age_years')
+                  UNION ALL
+                  SELECT * FROM t WHERE source = 'cmd' AND field = 'age_years'
+                  QUALIFY row_number() OVER (PARTITION BY release, study, sample
+                      ORDER BY value IS NULL, source_field, value) = 1)
             SELECT t.*, CASE WHEN t.field = 'bmi' AND (TRY_CAST(t.value AS DOUBLE) < {BMI_PLAUSIBLE[0]}
                     OR TRY_CAST(t.value AS DOUBLE) > {BMI_PLAUSIBLE[1]}) THEN 'implausible_bmi' END AS value_flag
-            FROM t""",
+            FROM o t""",
         # One value per (readset, mapped field) from the pinned releases:
         # cmd > zoe > olm R1/R2 (not external.cmd) > olm R3/R4 with confidence >= 0.5.
         # A value_flag does not demote a value; ties use source field then value, not scan order.
