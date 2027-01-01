@@ -506,6 +506,23 @@ def test_olm_columns_for_uncurated_samples_by_biosample_or_run(tmp_path, meta_la
     assert "Microbiome Repo" not in readme + methods_md
 
 
+def test_samples_have_one_cmd_age_in_years(tmp_path, meta_lake):  # #288
+    """`age_years` is the view's normalized value, and no raw `age` stands next to it."""
+    con = meta_lake()
+    con.execute(f"INSERT INTO {M}.sample_values BY NAME SELECT * REPLACE ('age_years' AS field, "
+                f"'1.03' AS value, 'age' AS source_field, '378' AS value_raw, 'Day' AS value_unit) "
+                f"FROM {M}.sample_values WHERE release = 'abc'")
+    con.close()
+    samples, readme, _ = _olm_build(tmp_path / "out")
+    assert samples["RS.g"]["age_years"] == "1.03" and "age" not in samples["RS.g"]
+    assert "one age in years" in readme
+    con = meta_lake()
+    con.execute(f"UPDATE {M}.sample_values SET value = NULL, value_raw = 'Not applicable' WHERE field = 'age_years'")
+    con.close()
+    samples, _, _ = _olm_build(tmp_path / "none")
+    assert "Not applicable" not in samples["RS.g"].values()
+
+
 def test_metadata_attribution_follows_the_pinned_release(tmp_path, meta_lake):
     """The release, package, DOI and sha256 named are those of the values delivered (#331)."""
     samples, readme, methods_md = _olm_build(tmp_path / "r1")

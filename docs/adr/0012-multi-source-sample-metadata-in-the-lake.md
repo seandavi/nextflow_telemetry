@@ -123,6 +123,17 @@ Plan: `docs/plans/onboarding-and-publication.md`, decisions D1, D3 and D4 on #26
 - Load order: `load olm`, `load cmd`, `load zoe`, `link zoe`, then `load xref`,
   then `views`.
 
+## Amendment (2026-12-31): one age per cMD record (#288)
+
+- cMD gives an age twice, as `age` with `age_unit` and as `age_years`, and either
+  can be `Not applicable`. `field_map.csv` now maps both to `age_years`.
+- `sample_values` carries one `age_years` row per cMD record: from `age` when it is
+  numeric, else from `age_years`, else with a NULL value. `value_raw` and
+  `source_field` are those of the row used. `cmd_sample_values` keeps both as loaded.
+- `sample_harmonized`, `compare_cmd_olm`, both release layouts and `nf-etl deliver`
+  read that row. A deliverable's `samples.tsv.gz` has `age_years` and no raw `age`.
+- Takes effect in the lake when `nf-meta views` is next run.
+
 ## References
 
 - #266 (epic), #267 (Phase 1), #268 (Phase 2)
