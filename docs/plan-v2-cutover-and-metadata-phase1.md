@@ -1,5 +1,10 @@
 # Plan: finish the v2 cutover, then metadata phase 1
 
+> **Historical.** The cutover is done, and the split planned here (Worker plus a Postgres catalog service) was
+> replaced: the whole control plane runs in the Worker on PlanetScale Postgres
+> ([ADR 0014](adr/0014-control-plane-on-workers-hyperdrive-planetscale.md), #378). Current state:
+> [`cf/STATUS.md`](../cf/STATUS.md). Deploys: [`deploy/DEPLOY.md`](../deploy/DEPLOY.md).
+
 _Drafted 2026-10-07 from a review of nextflow_telemetry, curatedMetagenomicsNextflow,
 curatedMetagenomicDataCuration and metacurator. Decision context: #170 (2026-10-07
 comment). Tracking issue: see "Tracking" at the end._

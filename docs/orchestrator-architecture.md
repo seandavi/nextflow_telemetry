@@ -1,5 +1,9 @@
 # Orchestrator architecture
 
+> **Historical; not built.** Push mode was declined (#87). Clusters run the pull-mode daemon
+> ([ADR 0001](adr/0001-pull-mode-orchestration.md)) against the Cloudflare Worker, not an API on onclappc02
+> ([ADR 0014](adr/0014-control-plane-on-workers-hyperdrive-planetscale.md)).
+
 > Status: **draft** — control-plane design for HPC dispatch. Read alongside [`hpc-deployment.md`](./hpc-deployment.md) (operational guide for the current pull-mode setup) and [`publish-and-catalog-design.md`](./publish-and-catalog-design.md) (outputs catalog, unrelated to control plane).
 
 ## Framing

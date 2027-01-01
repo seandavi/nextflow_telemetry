@@ -102,30 +102,29 @@ def legend(y):
 
 def architecture():
     b = []
-    b.append(group(20, 60, 380, 400, "HPC: Alpine, Anvil, Bridges-2", "AMBER"))
+    b.append(group(20, 60, 380, 400, "HPC: 4 SLURM clusters", "AMBER"))
     b.append(box(40, 90, 340, 120, "nf-client daemon", ["login node, outbound only", "claims batches, sbatch"], "GREEN"))
     b.append(box(40, 300, 340, 130, "SLURM wrapper job", ["run-wrapper -> nextflow", "per-sample SLURM tasks"], "GREEN"))
     b.append(arrow([(210, 210), (210, 295)], "GREEN", "sbatch", (210, 252)))
-    b.append(box(520, 90, 380, 150, "v2 control plane (cf/)", ["Worker + Durable Objects", "dispatch, runs, timers", "event sink, task logs"], "BLUE"))
-    b.append(box(520, 330, 380, 130, "R2", ["cmgd-raw: pipeline outputs", "events, ledger, logs"], "VIOLET"))
+    b.append(box(520, 90, 380, 150, "Control plane (cf/)", ["Cloudflare Worker", "dispatch, runs, deadlines", "submissions, metrics"], "BLUE"))
+    b.append(box(520, 330, 380, 130, "R2", ["cmgd-raw: pipeline outputs", "task and Nextflow logs"], "VIOLET"))
     b.append(arrow([(380, 150), (515, 150)], "GREEN", "claim / report", (448, 125)))
     b.append(arrow([(380, 330), (515, 220)], "GREEN", "weblog,\nrun events", (448, 262)))
     b.append(arrow([(380, 410), (515, 410)], "GREEN", "publishDir", (448, 410)))
     b.append(arrow([(710, 240), (710, 325)], "BLUE"))
-    b.append(box(1010, 90, 390, 150, "Catalog service", ["FastAPI + Postgres", "studies, samples, submissions", "curation, source catalog"], "BLUE"))
+    b.append(box(1010, 90, 390, 150, "PlanetScale Postgres", ["via Hyperdrive", "jobs, runs, samples", "submissions, task events"], "VIOLET"))
     b.append(box(1010, 330, 390, 130, "React dashboard", ["cmgd.cancerdatasci.org", "progress, failures, runs"], "BLUE"))
-    b.append(arrow([(1005, 130), (905, 130)], "BLUE", "write-through", (955, 72)))
+    b.append(arrow([(905, 130), (1005, 130)], "BLUE", "SQL", (955, 105)))
     b.append(arrow([(905, 210), (1005, 360)], "BLUE", "live state", (955, 285)))
-    b.append(arrow([(1205, 240), (1205, 325)], "BLUE", "studies", (1205, 282)))
-    b.append(box(520, 540, 380, 110, "nf-etl, nf-meta", ["onclappc02"], "GREEN"))
+    b.append(box(520, 540, 380, 110, "nf-etl, nf-meta", ["onclappc02", "source catalog in pg_main"], "GREEN"))
     b.append(box(1010, 540, 390, 110, "Shared DuckLake", ["lake.cmgd, lake.cmgd_meta", "releases: Figure 2"], "VIOLET"))
     b.append(arrow([(710, 460), (710, 535)], "VIOLET", "outputs", (710, 497)))
     b.append(arrow([(900, 595), (1005, 595)], "GREEN"))
     b.append(legend(680))
-    return svg(1420, 720, b, "System architecture. nf-client daemons on the HPC login nodes claim work from the v2 "
-               "Cloudflare control plane and submit SLURM wrapper jobs that run Nextflow; telemetry flows back to "
-               "the Worker and outputs land in R2. The Postgres catalog service writes registrations through to v2. "
-               "The dashboard reads both. nf-etl and nf-meta load outputs and metadata into the shared DuckLake.")
+    return svg(1420, 720, b, "System architecture. nf-client daemons on the HPC login nodes claim work from the "
+               "Cloudflare Worker control plane and submit SLURM wrapper jobs that run Nextflow; telemetry flows back "
+               "to the Worker, which keeps its state in PlanetScale Postgres, and outputs land in R2. "
+               "The dashboard reads the Worker. nf-etl and nf-meta load outputs and metadata into the shared DuckLake.")
 
 
 def data_flow():

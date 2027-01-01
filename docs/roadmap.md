@@ -1,6 +1,9 @@
 # nextflow_telemetry — Work Plan / Roadmap
 
-> **Note (2026-10-13):** v2 cutover is done; for current state see #193 and `cf/STATUS.md`. Epic text below predates it.
+> **Note (2027-01-01):** the control plane is the Worker in `cf/` on PlanetScale Postgres
+> ([ADR 0014](adr/0014-control-plane-on-workers-hyperdrive-planetscale.md)); remaining cleanup is tracked in #585 and current
+> state in [`cf/STATUS.md`](../cf/STATUS.md). The epics below predate this: Python routers, services and watchdog endpoints they
+> name belong to the v1 API, which is being retired.
 
 _Last updated: 2026-07-10. Author: planning pass over the open-issue backlog after a
 telemetry-hardening + 100k-scale UI evaluation session; 2026-07-10 added the Architecture

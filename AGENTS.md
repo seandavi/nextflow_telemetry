@@ -4,84 +4,100 @@ Guidance for coding agents in this repository; `CLAUDE.md` is a symlink to this 
 
 Cross-repo skills (release, config, pipeline-change, ADRs) live in ../cmgd_home; start sessions there.
 
+## Where things run
+
+| Piece | Code | Runs on | State |
+|---|---|---|---|
+| **Control plane (Worker)** | `cf/` | Cloudflare, `https://nf-telemetry.seandavi.workers.dev` (routes work with or without `/api`) | PlanetScale Postgres through Hyperdrive, log blobs in R2. **Production** since 2026-12-18 ([ADR-0014](docs/adr/0014-control-plane-on-workers-hyperdrive-planetscale.md), #378) |
+| **Dashboard** | `frontend/` | nginx container on onclappc02, `cmgd.cancerdatasci.org` | reads the Worker; moving it to Cloudflare is planned (#550) |
+| **HPC client** | `packages/nf_client/` | cluster login nodes | claims from the Worker |
+| **Data tools** | `nf-etl`, `nf-meta` in `src/nextflow_telemetry/{etl,meta}/` | onclappc02 host | shared lake; source catalog in `nf_telemetry` on `pg_main` |
+| **v1 API (FastAPI)** | `src/nextflow_telemetry/{main.py,routers/,services/}`, `Dockerfile` | container on onclappc02, `nf-telemetry.cancerdatasci.org` | **retiring** (#551, code removal #595). Serves no clusters and no dashboard; its control-plane tables are empty |
+
+**New control-plane work goes in `cf/`** (TypeScript). Don't add features to the v1 routers and
+services. Python stays for both Alembic chains, `nf-etl`, `nf-meta` and `nf-client`.
+
+Merged is not deployed: nothing deploys `cf/`, the dashboard or the clients automatically (#549 would
+deploy `cf/` from `main`). Deploy steps and what is pending: [`deploy/DEPLOY.md`](deploy/DEPLOY.md).
+
 ## Commands
 
 ```bash
-# Install dependencies
 just sync                  # uv sync --group dev
 
-# Run server locally (requires SQLALCHEMY_URI in env; `just run` defaults BLOB_STORE_URL to ./.blobs)
-just run                   # uvicorn with --reload on http://localhost:8000
+# Control plane (cf/). Needs Docker for the Postgres.
+just worker-db             # Postgres on 127.0.0.1:55433 at the PlanetScale head; recreated every time
+(cd cf && npm ci)          # once
+(cd cf && npm test)        # vitest on miniflare + worker-db
+(cd cf && npm run typecheck)   # not in CI: run it yourself
+just v2-local              # worker-db + the Worker on http://127.0.0.1:8787, token contract-token
+just contract              # HTTP contract suite against a running v2-local
+just v2-e2e                # Nextflow smoke test against a fresh v2-local (needs nextflow and Java)
 
-# Tests and type checks
-just test                  # pytest
+# Python
 just typecheck             # mypy src/nextflow_telemetry
-just test-offline          # pytest -m "not db" (no Docker needed)
+just test                  # pytest (the tests marked db need Docker)
+just test-offline          # pytest -m "not db"
 just check                 # typecheck then test
-just ci                    # the Python and nf-client jobs of .github/workflows/checks.yml
+just ci                    # all of .github/workflows/checks.yml: mypy, pytest, nf-client, frontend
 
-# Migrations
-just migrate               # alembic upgrade head
+# Dashboard
+(cd frontend && npm ci && npm run build && npm run check)
+(cd frontend && VITE_API_URL=http://127.0.0.1:8787 npm run dev)   # against v2-local
 
-# Seed sample data
-just seed                  # scripts/seed_from_tsv.py from ArtachoA_2021_sample.tsv
-
-# Run dispatch daemon locally
-just daemon                # nf-client daemon --config client-local.yaml --batch-size 10
-
-# Docker
-just up-all                # API + pgAdmin with external DB (uses SQLALCHEMY_URI from .env)
-just up-db                 # postgres only
-just down
+# v1 API, only while it exists (#595)
+just pg-local              # throwaway Postgres + the API on :8000, for `just contract http://127.0.0.1:8000`
 ```
 
-Run a single test: `uv run pytest tests/test_api.py::test_name -v`
+Single tests: `uv run pytest tests/test_api.py::test_name -v`, `cd cf && npx vitest run test/breaker.test.ts`.
 
-Without `just`: `uv run uvicorn nextflow_telemetry.main:app --reload --host 0.0.0.0 --port 8000`
-(`BLOB_STORE_URL` is required: a local directory or `r2://<bucket>`). Docker: `docker compose --profile all up -d`
-(API + pgAdmin, external Postgres) or `docker compose --profile api up -d` (API only). Send a sample
-event with `curl -X POST ... http://localhost:8000/telemetry` (full payload in `README.md`).
+CI is `checks.yml` (the same as `just ci`) and `contract.yml`: the Worker's `npm test`, then the
+contract suite against `v2-local` and `pg-local`. `just ci` runs nothing from `contract.yml`.
 
-CI also builds and checks `frontend/` (`npm ci && npm run build && npm run check`), tests the Worker
-(`npm test` in `cf/`) and runs the contract suite against both servers (`.github/workflows/contract.yml`);
-`just check` and `just ci` cover none of those three.
+`just run`, `migrate`, `seed`, `daemon`, `health`, `sample-post`, `up-api` and `up-all` are for the v1 API.
+`seed` and `daemon` also fail after `just sync`, which doesn't install `nf-client`; use `just v2-seed`
+and `just v2-run` instead.
+
+### Health probes
+
+| Probe | Checks the database? |
+|---|---|
+| Worker `GET /health` | **No.** A fixed reply that always says `"database": "Connected"`; it shows only that the Worker answers |
+| Worker `GET /health/db` | **Yes**, through Hyperdrive. 200 with the Alembic revision, 503 if it can't read it |
+| v1 `GET /health` | Yes: `SELECT 1` on `pg_main`, 503 on failure. v1 has no `/health/db`, so its uptime check stays on `/health` until #551 moves the hostname to the Worker |
 
 ## Architecture
 
-Two packages in one repo:
+### Worker layout (`cf/`)
 
-- **`src/nextflow_telemetry/`** — FastAPI server (the telemetry/orchestration backend)
-- **`packages/nf_client/`** — CLI client (`nf-client`) that runs on HPC nodes to claim and submit jobs
+- **`src/index.ts`** — Hono routes and the Cron Trigger handler (`scheduled`).
+- **`src/control-store.ts`** — `ControlStore`: all control-plane SQL and job/run transitions.
+- **`src/process-metrics.ts`**, **`src/completion-timeline.ts`** — metrics SQL over `task_events` and `jobs`.
+- **`src/schemas.ts`** — Zod request and response shapes; `contract/schemas.py` mirrors them.
+- **`src/{control,run,sink}-do.ts`** — frozen Durable Objects, kept bound until #594. Don't build on them.
 
-Plus a third, in-progress implementation:
+Endpoint status, staging, the dev loop and where v2 differs from v1: `cf/README.md`.
 
-- **`cf/`** — v2 of the server: same wire protocol, Cloudflare Workers + Durable
-  Objects + R2 instead of FastAPI + Postgres. **Live**: clusters and
-  `cmgd.cancerdatasci.org` use it (`https://nf-telemetry.seandavi.workers.dev`; routes work with or
-  without `/api`); the v1 FastAPI container no longer runs orchestration but still
-  serves the production Worker's historical-tier routes until the M8 deploy (ADR-0014); the
-  Worker has the historical tier as SQL over `task_events` (#446). See `cf/README.md` for what is and isn't implemented
-  (`/curated*` and `/auth/*` are not) and for the
-  places where it deliberately diverges from the v2 spec. TypeScript, `npm test`.
+### Python layout (`src/nextflow_telemetry/`)
 
-### Server layout
+- **`etl/`**, **`meta/`** — `nf-etl` and `nf-meta` (kept).
+- **`db.py`**, **`control_db.py`** — SQLAlchemy Core table definitions (no ORM) that Alembic imports.
+- **`migrations/`** — the `pg_main` chain (`alembic upgrade head`): source catalog, plus v1's tables.
+- **`migrations_planetscale/`** — the production control plane (`alembic -n planetscale`). Applied with the
+  `ops` Actions workflow, because onclappc02 can't reach PlanetScale.
+- Name format: `YYYYMMDD_<hash>_<description>.py`. A control-plane schema change goes in **both**
+  chains and `control_db.py`; `tests/test_planetscale_migrations.py` fails if they differ.
+- **`main.py`**, **`routers/`**, **`services/`**, **`config.py`**, **`models.py`** — the v1 API (retiring):
+  `create_X_router(engine)` factories over `@dataclass` services.
 
-- **`db.py`** — SQLAlchemy Core table definitions (`telemetry_tbl`, `samples_tbl`, `workflows_tbl`, `jobs_tbl`, `workflow_runs_tbl`, `dead_letter_tbl`). No ORM. Alembic imports `metadata` directly from here.
-- **`models.py`** — Pydantic v2 request/response models only (no SQLAlchemy).
-- **`config.py`** — Dataclass `Settings` loaded from env vars. `SQLALCHEMY_URI` auto-upgrades `postgresql://` → `postgresql+asyncpg://`.
-- **`main.py`** — Creates `AsyncEngine`, instantiates services, wires routers via factory functions.
-- **`routers/`** — Each module exports a `create_X_router(engine)` factory; the engine is injected so routers are testable without global state.
-- **`services/`** — Business logic as `@dataclass` classes holding an `AsyncEngine`. All DB work is done with `async with engine.begin() as conn`.
-- **`migrations/`** — Alembic async migrations. Name format: `YYYYMMDD_<hash>_<description>.py`. `migrations_planetscale/` is a second tree (`alembic -n planetscale`).
+### SQL style
 
-### SQL style: SQLAlchemy Core vs raw `text()`
-
-Both styles are used and that's deliberate. Pick by the SQL, not by file:
-
-- **Core constructs** (`insert(tbl)`, `select(tbl.c.x)`, `update(tbl)`) for simple typed CRUD where you want column references and `.returning(*tbl.c)`. See `services/telemetry.py`, `routers/dispatch.py`.
-- **Raw `text()`** when the query leans on Postgres-specific shapes Core handles awkwardly: `ON CONFLICT ON CONSTRAINT`, JSONB operators (`trace->>'process'`), `INSERT…SELECT` with cross joins, conditional WHERE chunks built by f-string, multi-aggregate analytical queries. See `services/process_metrics.py`, `services/cohort.py`, `services/reconcile.py`, `routers/task_logs.py`.
-
-When using raw `text()`, **always pass user-derived values as `:name` bind parameters** — never f-string interpolation. F-strings are fine for static SQL fragments (e.g. optionally appending `AND foo = :foo` based on whether `foo` was supplied), but the values themselves go through bind params.
+- **Worker:** `pg` with `$1` placeholders. Hyperdrive pools in transaction mode: no session state, no
+  session advisory locks, no named prepared statements.
+- **Python:** SQLAlchemy Core for simple typed CRUD; raw `text()` for Postgres-specific shapes (JSONB
+  operators, `ON CONFLICT ON CONSTRAINT`, analytical queries).
+- **Always pass user-derived values as bind parameters**, never by string interpolation. Interpolating
+  static SQL fragments (an optional `AND foo = :foo`) is fine.
 
 ### Job lifecycle
 
@@ -91,11 +107,14 @@ pending → claimed → submitted → running → completed
 ```
 
 - `pending`: created by `reconcile_jobs()` (cross-product of samples × active workflows)
-- `claimed`: `POST /dispatch/batch` atomically selects jobs with `SELECT ... FOR UPDATE SKIP LOCKED` and creates a `workflow_run` record
+- `claimed`: `POST /dispatch/batch` atomically selects jobs with `SELECT ... FOR UPDATE SKIP LOCKED` and creates a `runs` row
 - `submitted`: `POST /dispatch/submitted` confirms the executor accepted the job. Distinct from `running`: a SLURM job that's queued but not yet started sits in `submitted` for the queue-wait duration. The gap between `submitted` and `running` is the scheduler queue wait; surfacing it separately is what allows dashboards to distinguish "slow pipeline" from "slow cluster."
 - `running`: set when Nextflow sends a `started` weblog event to `POST /telemetry` (transitions from `submitted` in the normal flow; defensively also accepts `claimed` for out-of-order events).
 - `completed`: set when Nextflow sends `process_completed` for the `MARK_COMPLETE` sentinel process with `status=COMPLETED`
-- On run `completed` event: `sweep_run_incomplete()` retries jobs within `max_retries` budget or routes to DLQ. Sweep covers `claimed`, `submitted`, *and* `running` jobs.
+- When a run ends, its unfinished jobs (`claimed`, `submitted` or `running`) are retried within the `max_retries` budget or dead-lettered. A run ends on the weblog `completed` event, `wrapper_exited`, `close-run` or an expired deadline.
+- Deadlines (claim TTL, submit backstop, liveness) are columns on `runs`; the Worker's every-minute Cron Trigger expires them. A claim that expires uses no retry.
+
+The transitions are in `cf/src/control-store.ts`; `services/transitions.py` is the v1 copy.
 
 ### nf-client
 
@@ -104,7 +123,8 @@ Config via YAML (`ClientConfig`); `${NAME}` in string values is expanded from th
 ### Other files
 
 - `nf_testing/`: Nextflow test workflow (`main.nf`) for checking event publishing.
-- Root: `docker-compose.yml`, `Dockerfile`, `init.sql`, `env` (template), `pyproject.toml`; `telemetry.json` is an example payload.
+- Root: `docker-compose.yml`, `Dockerfile`, `init.sql` and `env` (template) are for the v1 API; `telemetry.json` is an example payload.
+- `deploy/cloudrun.yaml`, `cloudbuild.yaml`, `firebase.json`, `.firebaserc`: retired GCP stack, historical.
 - Architecture decision records are in `docs/adr/`.
 
 ## Metadata source catalog
@@ -117,30 +137,24 @@ Config via YAML (`ClientConfig`); `${NAME}` in string values is expanded from th
 
 ## Coding style
 
-- Use modern FastAPI patterns: dependency injection, Pydantic models for validation, async/await for I/O, and routers to keep routes modular.
-- Follow PEP 8 with 4-space indentation.
-- Use `snake_case` for functions/variables and module names.
-- Keep route handlers small and move schema/model logic to `models.py`.
-- Prefer explicit environment-driven configuration via `config.py`; avoid hardcoded connection details.
-- Use SQLAlchemy Core queries (non-ORM) for database interactions.
-- Follow RESTful principles for API design (clear endpoints, appropriate HTTP methods, status codes).
-- Use logging for important events and errors instead of print statements.
-
-## Design rules
-
-- Keep API handlers in routers thin: parsing/validation only, no embedded SQL.
-- Put telemetry metric queries in `services/` to keep logic testable and reusable.
-- Align queries to production telemetry schema (`utc_time`, `metadata_`, `trace`).
-- Define explicit Pydantic response models for endpoints to keep OpenAPI and TypeScript client types stable.
-- Start with Python-managed SQL; add database views/materialized views only if query latency requires it.
+- Python: PEP 8, 4-space indentation, `snake_case`, SQLAlchemy Core, `logging` rather than `print`.
+- Keep route handlers thin, in both servers: parse and validate, then call `ControlStore` (Worker) or a
+  service (Python). No SQL in handlers.
+- Every route has an explicit response schema (Zod in `cf/src/schemas.ts`), which keeps OpenAPI and the clients
+  stable. Changing a response shape also means changing `contract/schemas.py`.
+- RESTful paths and status codes. Configuration comes from the environment or `wrangler.jsonc`; no hardcoded
+  connection details.
+- Start with plain SQL; add views or materialized views only if query latency requires it.
 
 ## Testing
 
-Integration tests (`test_integration.py`, `test_e2e.py`) spin up a real Postgres via `testcontainers` — no mocking. The session-scoped fixture creates schema once; each test gets a fresh `AsyncEngine`. `test_api.py` uses unit-style mocking with `TELEMETRY_SKIP_DB_INIT=1`.
-
-- Add tests under `tests/` as `test_*.py` for non-trivial logic.
-- Before a PR: `uv run mypy src/nextflow_telemetry` and the tests pass. When API or ingest behavior
-  changes, also check that `GET /health` responds and `POST /telemetry` writes to Postgres.
+- **Worker:** `cf/test/*.test.ts` run the real routes on miniflare against a real Postgres. A change to the
+  wire protocol also needs a test in `contract/`.
+- **Python:** `tests/test_*.py`. Tests marked `db` start a real Postgres with `testcontainers` (Docker);
+  `just test-offline` skips them. `test_api.py` mocks the database with `TELEMETRY_SKIP_DB_INIT=1`.
+- **Before a PR that touches `cf/`:** `npm run typecheck` and `npm test` in `cf/`, then `just contract`
+  against `just v2-local`.
+- **Before a PR that touches Python, `packages/` or `frontend/`:** `just ci`.
 
 ## Commits and pull requests
 
@@ -155,14 +169,15 @@ Integration tests (`test_integration.py`, `test_e2e.py`) spin up a real Postgres
 ## Security and configuration
 
 - Do not commit secrets; use `.env` locally.
-- Validate required DB variables (at minimum `SQLALCHEMY_URI`) before starting services.
+- GCP Secret Manager (`cdsci-infra`) is the source of truth; Worker secrets are set from it.
+- Python tools that open Postgres need `SQLALCHEMY_URI`; the v1 API also needs `BLOB_STORE_URL`.
 
 ## Key gotchas
 
 - **Pydantic v2**: `Optional[X]` fields require explicit `= None` default or the model will reject missing fields with a 422.
 - **Weblog auth**: Nextflow's `-with-weblog` does not support sending auth tokens. The `/telemetry` endpoint is intentionally unauthenticated.
 - **`MARK_COMPLETE` sentinel**: Per-sample completion is signalled by a Nextflow process named `MARK_COMPLETE` (checked via `.endswith("MARK_COMPLETE")`). The pipeline must emit this process with `status=COMPLETED` for a job to be marked complete.
-- **Server restart after code changes**: uvicorn caches modules at startup — always restart after a `git pull` on a deployed instance.
+- **Migrate before you deploy**: a Worker that is ahead of its database fails claims and run reads. See [`deploy/DEPLOY.md`](deploy/DEPLOY.md).
 
 ## Cheap status checks (use scripts, not agents)
 

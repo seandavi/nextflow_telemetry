@@ -1,6 +1,7 @@
 # nf_telemetry v2 — Cloudflare Worker control plane
 
-A drop-in replacement for the FastAPI + Postgres server in `src/nextflow_telemetry/`.
+**This is the production control plane**, and new control-plane work goes here. It is a drop-in
+replacement for the FastAPI + Postgres server in `src/nextflow_telemetry/`.
 **The wire protocol is unchanged**: nf-client, the SLURM run wrapper, the Nextflow weblog
 hook and the dashboard only need a new base URL.
 
@@ -9,7 +10,7 @@ which amends 0013). The routes run SQL (`pg`, one client per request) through `C
 (`src/control-store.ts`), the TypeScript twin of the Python `services/transitions.py`,
 `registry.py`, `control_reads.py` and `fleet.py`. Events write straight to Postgres, in one
 transaction per request. The Durable Objects (`ControlDO`, `RunDO`, `SinkDO`) get no writes
-any more and stay bound and exported until M10 (#380) deletes them. `RunDO` is frozen: its
+any more and stay bound and exported until #594 (part of M10, #380) deletes them. `RunDO` is frozen: its
 only code is an `alarm()` that clears its own storage, so a pending ADR-0013 timer can't
 close a run in the state the export reads. `POST /admin/export`
 still reads the frozen `ControlDO` and `SinkDO`. Alembic (in `src/nextflow_telemetry/`) is the
@@ -34,24 +35,40 @@ nf-client · run_wrapper · nextflow -with-weblog
 
 ```bash
 just worker-db    # Postgres on 127.0.0.1:55433: nf_telemetry (wrangler dev) and nf_cf_test (vitest)
+just v2-local     # worker-db + the Worker on :8787
+just contract     # contract suite against just v2-local, timers included
+
 cd cf && npm ci
 npm test          # vitest on miniflare + that Postgres — the full job lifecycle
-npm run typecheck
-just v2-local     # worker-db + the Worker on :8787 (from the repo root)
-just contract   # contract suite against just v2-local, timers included
+npm run typecheck # not run by CI
 ```
+
+The `just` recipes run from anywhere in the repo. `worker-db` and `v2-local` need Docker and
+`just sync`, and both recreate the databases. CI (`.github/workflows/contract.yml`) runs `npm test` and the contract suite.
 
 `CF_TEST_DATABASE_URL` overrides the test database. `wrangler dev` reads
 `localConnectionString`, or `WRANGLER_HYPERDRIVE_LOCAL_CONNECTION_STRING_HYPERDRIVE`.
-Staging deploys with `npm run deploy` (`wrangler deploy --env staging`).
 
-Production deploys from main with `npm run deploy:production` (`wrangler deploy`). It has
+## Deploy
+
+> [!IMPORTANT]
+> **Run the PlanetScale migration before the next Worker deploy.** The code on `main` needs
+> `f6a3c9d5` (#579) and `a7b4d0e6` (#582), which production didn't have on 2027-01-01. Without them,
+> claims and run closes fail. The steps are in
+> [`deploy/DEPLOY.md`](../deploy/DEPLOY.md#deploy-the-worker).
+
+Staging deploys with `npm run deploy` (`wrangler deploy --env staging`), production from main with
+`npm run deploy:production` (`wrangler deploy`). Production has
 served from PlanetScale through Hyperdrive since the M8 cutover on 2026-12-18 (#378). Nothing
-deploys `cf/` automatically. New Cron Triggers take about 10 minutes to start firing after a
+deploys `cf/` automatically; #549 plans that. New Cron Triggers take about 10 minutes to start firing after a
 deploy; the sweep's outage grace covers the gap. Roll back a bad deploy with
-`npx wrangler rollback`.
+`npx wrangler rollback`, never to a version from before the cutover.
 
-First deploy:
+**Health probes:** `GET /health` is a fixed reply that always says `"database": "Connected"`, so it only
+shows that the Worker answers. `GET /health/db` queries the database through Hyperdrive: 200 with
+its Alembic revision, 503 if it can't. Check `/health/db` after a deploy.
+
+First deploy of a new Worker (already done for production; the database has to be migrated first):
 
 ```bash
 export CLOUDFLARE_API_TOKEN=$(gcloud secrets versions access latest \
@@ -88,7 +105,6 @@ Worker. The `staging` environment in `wrangler.jsonc` deploys as `nf-telemetry-s
 with its own bindings: R2 bucket `nf-telemetry-staging`, Hyperdrive
 `nf-telemetry-staging-db`, and the `API_TOKEN` secret (`npx wrangler secret put
 API_TOKEN --env staging`, value in GSM `cdsci-nf-telemetry-staging-api-token`).
-`GET /api/health/db` reports the database's Alembic revision through Hyperdrive.
 
 ```bash
 # on the staging deploy
@@ -249,7 +265,8 @@ bodies are `{"detail": …}`, and history is per `(run_name, task_id, event)`, s
 task events without a `task_id` aren't counted. History from before the cutover comes from the one-time backfill of the R2
 event log (`python -m nextflow_telemetry.history_backfill`, ADR-0014 §5).
 
-The curated endpoints and Google OAuth still need v1. `submit-study`, `submission`,
+The curated endpoints and Google OAuth exist only in v1. Nothing calls `/curated*`, and it isn't being
+ported (ADR-0014 §6). The dashboard has no sign-in until #176 decides how. `submit-study`, `submission`,
 `add-samples` (bulk) and `requeue-dlq` are served here, as is everything the dispatch
 daemon and run wrapper touch.
 
@@ -258,13 +275,17 @@ daemon and run wrapper touch.
 - Job: `pending → claimed → submitted → running → completed | failed`, dead-letter at retry budget.
 - Run: `claimed → submitted → running → completed | expired | failed`.
 - Claim TTL 5 min; a claim that expires burns no retry (nothing was attempted).
-- A failed launch burns no retry either, up to 3 times per job (new in v2, see below).
+- A failed launch burns no retry either, up to 3 times per job (new in v2, not deployed yet, see below).
 - `MARK_COMPLETE` sentinel completes a sample the moment it lands; a late one never flips a terminal job.
 - Sample identity is the content address of its sorted, deduplicated SRR set.
 - Collection membership rows are the truth, never a `metadata.cohort` key (ADR-0005).
 - Run classification (`active` / `stalled` / `wrapper-failed` / `ended-no-log` / …) ported verbatim.
 
 ## Circuit breaker per cluster (#560)
+
+*Merged in #582, but not live on 2027-01-01: it needs its migration and then a Worker deploy
+([steps](../deploy/DEPLOY.md#deploy-the-worker)). It acts on a cluster only once that cluster's `nf-client`
+sends its name (#579).*
 
 A **failed launch** is a wrapper that exits non-zero within 10 minutes of starting Nextflow
 (`duration_seconds`), when no `started` or task event arrived from Nextflow. Its jobs return to
@@ -321,9 +342,8 @@ ids can name the same run set) and none for a sample without one.
 `POST /api/admin/export` (bearer) writes a consistent snapshot of every ControlDO table
 to R2 for the Postgres import (ADR-0013 §8, #376; `src/nextflow_telemetry/v2_import.py`).
 Since #443 nothing writes the Durable Objects, and `RunDO`'s pending alarms only clear their
-own storage, so the export reads the state as it was at deploy time: the
-cutover (#378) deploys this Worker, then exports the Durable Objects as they were. M10 deletes
-the route with the classes.
+own storage, so the export reads the state as it was at deploy time. The
+cutover (#378, 2026-12-18) used it once; #593 removes the route and the import tools.
 
 - **Layout.** `exports/<export_id>/manifest.json` and
   `exports/<export_id>/<table>/<nnnn>.ndjson.gz` (up to 10,000 rows per object, rowid

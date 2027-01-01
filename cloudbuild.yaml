@@ -1,3 +1,6 @@
+# HISTORICAL: part of the GCP stack retired in May 2026. Production doesn't use this image.
+# Whether a trigger still runs it is unverified (deploy/DEPLOY.md, "Still to verify").
+#
 # Cloud Build — build and push the API image to Artifact Registry.
 #
 # Triggered on push to main. Does NOT deploy to Cloud Run automatically;

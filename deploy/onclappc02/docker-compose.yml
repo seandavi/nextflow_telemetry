@@ -2,7 +2,7 @@
 #
 # Companion services (Traefik, the pg_main Postgres cluster) live in
 # monode/infrastructure/compose and are deployed independently. This file
-# only adds the telemetry API and the static-frontend container, both of
+# only adds the v1 telemetry API (retiring, #551) and the dashboard container, both of
 # which join the existing `proxy` network so Traefik routes them
 # transparently.
 #
@@ -11,8 +11,8 @@
 # host-gateway. The API instead joins pg_main_stack_default (the cluster's
 # docker network) and connects to the container directly as host `pg_main`.
 #
-# See ./README.md for first-time setup and the Cloud Run → onclappc02
-# cutover plan.
+# The production control plane is the Cloudflare Worker in cf/, not this API.
+# See ./README.md and ../DEPLOY.md.
 
 services:
   nf_telemetry_api:

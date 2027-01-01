@@ -5,14 +5,15 @@ It dispatches the curatedMetagenomics Nextflow pipeline to HPC clusters, records
 and task, shows progress on a live React dashboard, and turns pipeline outputs and sample
 metadata into versioned, published data.
 
-The repo has four parts:
+The repo has four active parts, and one that is being retired:
 
 | Part | Where | What it does |
 |------|-------|--------------|
-| **Control plane (v2)** | [`cf/`](cf/) | Cloudflare Worker + Durable Objects + R2. Dispatch, runs, timers, the event sink and task logs. Production. |
-| **Catalog service** | `src/nextflow_telemetry/` | FastAPI + Postgres. Study and sample catalog, submissions, curated annotations, users and historical metrics ([ADR 0009](docs/adr/0009-catalog-in-postgres-control-plane-in-worker.md)). |
-| **HPC client** | [`packages/nf_client/`](packages/nf_client/) | `nf-client` daemon on each cluster login node (Alpine, Anvil, Bridges-2). Claims batches and submits SLURM jobs. |
+| **Control plane** | [`cf/`](cf/) | Cloudflare Worker on PlanetScale Postgres. Dispatch, registration, submissions, runs, deadlines, events, metrics and task logs. Production ([ADR 0014](docs/adr/0014-control-plane-on-workers-hyperdrive-planetscale.md)). |
+| **Dashboard** | [`frontend/`](frontend/) | React app at [cmgd.cancerdatasci.org](https://cmgd.cancerdatasci.org), served from `onclappc02`. Reads the Worker. |
+| **HPC client** | [`packages/nf_client/`](packages/nf_client/) | `nf-client` daemon on each cluster login node (Alpine, Anvil, Bridges-2, FASRC). Claims batches and submits SLURM jobs. |
 | **Data tooling** | `nf-etl`, `nf-meta` | Pipeline outputs and sample metadata into the shared DuckLake, public releases and deliverables. |
+| *v1 API (retiring)* | `src/nextflow_telemetry/{main.py,routers/,services/}` | FastAPI server that the Worker replaced. No cluster or dashboard uses it ([#551](https://github.com/seandavi/nextflow_telemetry/issues/551)). |
 
 ### Where to start
 
@@ -21,7 +22,8 @@ The repo has four parts:
 | Add a study for processing | [Adding studies](docs/adding-studies.md): request an SRA study/BioProject by accession; maintainers review, approve and dispatch |
 | Use the published data | [Data access](docs/data-access.md) |
 | Run or debug the cluster daemons | [HPC deployment](docs/hpc-deployment.md), [HPC layout](docs/hpc-layout.md) |
-| Work on the control plane | [`cf/README.md`](cf/README.md), [diagrams](cf/docs/diagrams.md) |
+| Work on the control plane | [`cf/README.md`](cf/README.md), [development](#development) |
+| Deploy something | [Deployment guide](deploy/DEPLOY.md) |
 | Load outputs, publish, deliver | [nf-etl runbook](docs/etl-runbook.md) |
 | Track metadata sources | [Metadata source catalog](docs/source-catalog.md) |
 | Understand a design decision | [ADRs](docs/adr/README.md) and the [roadmap](docs/roadmap.md) |
@@ -79,7 +81,7 @@ sample_id or cohort.
 ### Studies
 
 cMD study progress: one row per study, with progress under the active pipeline version
-and study facets from the catalog. Collections that v2 knows but the study catalog does
+and study facets from the catalog. Collections that the Worker knows but the study catalog does
 not are marked with `*`.
 
 ### Cohorts
@@ -122,7 +124,7 @@ The server dispatches runs in configurable batch sizes.
 ([ADR 0010](docs/adr/0010-registrations-are-bundles.md)). Jobs, lake tables and public
 datasets are all per registration.
 
-**Readset id** — the stable sample key (`RS.…`) shared by v2, the catalog and the lake
+**Readset id** — the stable sample key (`RS.…`) shared by the control plane and the lake
 ([ADR 0007](docs/adr/0007-readset-identity.md)). The older md5 `sample_id` remains as an alias.
 
 **Process metrics** — task-level data from individual Nextflow process executions
@@ -137,14 +139,15 @@ without it, the job is failed (or re-queued if retries remain).
 
 ## Architecture
 
-Concerns are split by job, not by era ([ADR 0009](docs/adr/0009-catalog-in-postgres-control-plane-in-worker.md)).
-The v2 Worker runs the orchestration that needs timers and high write rates. The
-Postgres catalog holds the metadata people query and curate. The two share one key, the
-readset id ([ADR 0007](docs/adr/0007-readset-identity.md)).
+One Cloudflare Worker is the control plane. It keeps its state in PlanetScale Postgres through
+Hyperdrive ([ADR 0014](docs/adr/0014-control-plane-on-workers-hyperdrive-planetscale.md)), and
+a Cron Trigger enforces its deadlines. The data tools run separately on `onclappc02`, next to the lake and
+the metadata source catalog. The two sides share one key, the readset id
+([ADR 0007](docs/adr/0007-readset-identity.md)), and talk over HTTPS only.
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/figures/architecture-dark.svg">
-  <img alt="System architecture: HPC daemons, v2 control plane, R2, catalog service, dashboard, DuckLake" src="docs/figures/architecture-light.svg">
+  <img alt="System architecture: HPC daemons, Worker control plane, PlanetScale Postgres, R2, dashboard, data tools, DuckLake" src="docs/figures/architecture-light.svg">
 </picture>
 
 *Figure 1. System architecture. Amber: external (HPC clusters); green: our command-line tools; blue: services; violet: data stores. Generated by [`docs/figures/make_figures.py`](docs/figures/make_figures.py).*
@@ -152,15 +155,15 @@ readset id ([ADR 0007](docs/adr/0007-readset-identity.md)).
 **Data flow**
 
 1. A study is requested by accession and approved ([Adding studies](docs/adding-studies.md)).
-   The catalog registers its samples and writes them through to v2.
+   The Worker registers its samples, their collection and the submission in one transaction.
 2. `nf-client`, running on each cluster's login node, claims batches of pending samples
-   from v2 and submits a SLURM wrapper job per batch. It only makes outbound HTTPS calls
+   from the Worker and submits a SLURM wrapper job per batch. It only makes outbound HTTPS calls
    ([ADR 0001](docs/adr/0001-pull-mode-orchestration.md)).
 3. The wrapper (`nf_client.run_wrapper`) posts run-lifecycle events (`wrapper_started`,
    `pre_nextflow` with queue wait, heartbeats), then runs Nextflow.
 4. Nextflow submits per-sample tasks to SLURM and posts weblog events as each task starts
    and finishes. Outputs are published to R2 ([ADR 0008](docs/adr/0008-object-storage-on-r2.md)).
-5. When `MARK_COMPLETE` fires for a sample, v2 marks that job `completed`. If a run ends or
+5. When `MARK_COMPLETE` fires for a sample, the Worker marks that job `completed`. If a run ends or
    its deadline passes without it, the job fails or is re-queued within the retry budget.
 6. On exit the wrapper posts `wrapper_exited` and uploads `.nextflow.log`, so a run that
    dies before any weblog event is still diagnosable. It retries this event for up to
@@ -174,16 +177,17 @@ readset id ([ADR 0007](docs/adr/0007-readset-identity.md)).
 
 | What | Where |
 |------|-------|
-| Jobs, runs, sample registry, daemons | v2 Durable Objects, with ledger snapshots in R2 |
-| Raw Nextflow events | R2, as gzipped NDJSON partitioned by day; queried with DuckDB for history |
-| Study/sample catalog, submissions, curation, users, metadata source catalog | Postgres `nf_telemetry` on the shared `pg_main` cluster |
+| Jobs, runs, samples, collections, submissions, daemons | PlanetScale Postgres, database `nf_telemetry` |
+| Task events | the same database, as typed columns (`task_events`); no raw copy is kept |
+| Task logs, `.nextflow.log` | R2 |
+| Raw Nextflow events up to 2026-12-18 | R2 `telemetry/events/`, a frozen archive that gets no new events |
+| Metadata source catalog | Postgres `nf_telemetry` on the shared `pg_main` cluster (onclappc02) |
 | Pipeline outputs | R2 (`publishDir`) |
 | Analysis tables (results and sample metadata) | shared cdsci DuckLake: catalog in Postgres, data in R2 |
 | Original metadata source files | private R2 bucket `cmgd-private`, content-addressed |
 
-The FastAPI app still contains the v1 dispatch, runs, daemon and process-metrics
-endpoints. Production clusters and the dashboard use v2. ADR 0009 retires those v1
-endpoints.
+The old Durable Objects are still bound to the Worker but get no writes; #594 removes them. The v1
+FastAPI server still runs on onclappc02 until #551 stops it.
 
 ---
 
@@ -249,37 +253,45 @@ Manager through `gcloud`. Without it they use a local file catalog for dev and t
 
 ### Prerequisites
 
+- Node 22 with npm (the version CI uses)
 - Python 3.11+ with [uv](https://docs.astral.sh/uv/)
-- Node 18+ with npm
-- PostgreSQL (or use the Docker Compose stack)
+- Docker, for the local Postgres databases
 - [just](https://github.com/casey/just) command runner
+- Nextflow and Java, only for the smoke tests (`just v2-seed`, `v2-run`, `v2-e2e`)
 
 ### Quick start
 
-```bash
-uv sync --group dev      # install Python dependencies
-just up-db               # start PostgreSQL via Docker Compose
-just migrate             # run Alembic migrations
-just run                 # start the API server (hot reload); BLOB_STORE_URL is required, `just run` defaults it to ./.blobs
-
-cd frontend && npm install && npm run dev   # frontend dev server
-```
-
-### Common commands
+Control-plane work goes in `cf/`. From the repo root:
 
 ```bash
-just help       # list all commands
-just check      # typecheck + tests
-just ci         # what .github/workflows/checks.yml runs: mypy, pytest, nf-client, frontend
-just test-offline  # the tests that need no Docker
-just seed       # seed sample catalog from ArtachoA_2021_sample.tsv
+just sync                     # Python dependencies (the schema migrations need them)
+(cd cf && npm ci)             # Worker dependencies
+just v2-local                 # terminal A: Postgres on :55433 + the Worker on http://127.0.0.1:8787
+just contract                 # terminal B: the HTTP contract suite against it
+
+# the dashboard on http://localhost:5173, reading the local Worker
+cd frontend && npm ci && VITE_API_URL=http://127.0.0.1:8787 npm run dev
 ```
+
+`just v2-local` starts from an empty database every time. `just v2-seed` loads a small corpus and
+`just v2-e2e` runs Nextflow through it; see [the dev loop](cf/README.md#the-dev-loop).
+
+### Checks before a pull request
+
+| Changed | Run | In CI |
+|---|---|---|
+| `cf/` | `just worker-db`, then in `cf/`: `npm run typecheck` and `npm test`; then `just v2-local` and `just contract` | `contract.yml` (all but the type check) |
+| Python, `packages/nf_client/`, `frontend/` | `just ci` (mypy, pytest, nf-client tests, frontend build and check) | `checks.yml` |
+| Python, without Docker | `just typecheck` and `just test-offline` | |
+| v1 API | `just pg-local`, then `just contract http://127.0.0.1:8000` | `contract.yml` |
+
+`just help` lists every recipe. `just run`, `migrate`, `seed`, `daemon`, `up-api` and `up-all` are for the v1 API.
 
 ### HTTP contract suite
 
 `contract/` is a black-box pytest + httpx suite for the control-plane API (#372, ADR-0013
-M2). It needs only a base URL and a token. It passes against a local v2 (the Worker in
-`cf/` on miniflare) and against the Python service on Postgres (M3). Response shapes are
+M2). It needs only a base URL and a token. It passes against the Worker on miniflare and, until
+#595 removes it, against the v1 Python service. Response shapes are
 checked against Pydantic mirrors of `cf/src/schemas.ts`.
 
 ```bash
@@ -293,7 +305,7 @@ just contract http://127.0.0.1:8000                      # terminal B: the whole
 | Variable | Default | Meaning |
 |---|---|---|
 | `CONTRACT_BASE_URL` | required | Origin root, no `/api`, no trailing slash |
-| `CONTRACT_EVENT_URL` | `CONTRACT_BASE_URL` | Root that receives `/telemetry`, run events and task logs (the edge Worker after M5) |
+| `CONTRACT_EVENT_URL` | `CONTRACT_BASE_URL` | Root that receives `/telemetry`, run events and task logs, if it isn't the base URL |
 | `CONTRACT_TOKEN` | unset | Bearer token for origin writes; enables `test_auth.py` |
 | `CONTRACT_ALLOW_WRITES` | unset | `1` enables the tests marked `writes`; the target must be loopback or `CONTRACT_DISPOSABLE_HOST` |
 | `CONTRACT_DISPOSABLE_HOST` | unset | A non-loopback host that is safe to write to (never a production host) |
@@ -304,17 +316,21 @@ Against production the suite is read-only: `CONTRACT_BASE_URL=https://nf-telemet
 The write tier registers samples and runs `admin/reconcile-jobs` and `admin/requeue-dead-letter`,
 which act on the whole catalog, so it needs a disposable target; the suite exits with
 code 2 if `CONTRACT_ALLOW_WRITES=1` is set for a production host. CI runs the whole suite
-against a local v2 on every PR (`.github/workflows/contract.yml`).
+against both local servers on every PR (`.github/workflows/contract.yml`).
 
 ### API reference
 
-The **catalog service** (this FastAPI app) has interactive OpenAPI docs at `/docs`. Under
-[ADR 0013](docs/adr/0013-postgres-control-plane-edge-event-sink.md) it is also the
-control plane: dispatch, registration, runs, task logs, daemons and workflows run on
-Postgres with the same wire paths as the Worker in `cf/`, whose endpoint status is in
-[`cf/README.md`](cf/README.md#endpoint-status). Until the clients and dashboard move
-(M8, M9) production still talks to the Worker. Control writes need
-`Authorization: Bearer $DISPATCH_TOKEN`; the event routes do not.
+The production API's reference is generated from its routes:
+<https://nf-telemetry.seandavi.workers.dev/docs>. Its endpoint status is in
+[`cf/README.md`](cf/README.md#endpoint-status). Every route works with and without `/api`.
+Control writes need `Authorization: Bearer <token>`; GETs and the event routes do not.
+
+**Health:** the Worker's `GET /health` is a fixed reply, even where it says the database is connected.
+`GET /health/db` queries the database: 200 with its Alembic revision, or 503
+([all probes](deploy/DEPLOY.md#which-health-probe-to-use)).
+
+The table below is the v1 wire protocol, which the Worker kept. The Worker has no `/curated` or
+`/auth`, and it has routes that aren't listed here.
 
 | Group | Endpoints |
 |-------|-----------|
@@ -340,11 +356,11 @@ needed by whoever operates the HPC submission daemon — not by dashboard consum
 
 ```bash
 uv pip install -e packages/nf_client
-nf-client daemon --config client-alpine.yaml
+nf-client daemon --config config/client-alpine.yaml
 ```
 
-Daemons talk to the v2 control plane (`https://nf-telemetry.seandavi.workers.dev`).
-`just deploy-clients [alpine|anvil|bridges2|all] [ref]` deploys them at a pushed commit.
+Daemons talk to the Worker (`https://nf-telemetry.seandavi.workers.dev`).
+`just deploy-clients [alpine|anvil|bridges2|fasrc|all] [ref]` deploys them at a pushed commit.
 
 The daemon's SLURM template invokes `python -m nf_client.run_wrapper` rather than
 `nextflow run` directly. The wrapper emits run-lifecycle events (wrapper_started,
@@ -359,7 +375,7 @@ waiting on the weblog; this needs Linux, a `nextflow` that runs the JVM itself a
 file that didn't exist before the run (Nextflow normally rotates an old one). The run then closes as `failed` with
 exit code 137 or 143, while its completed jobs stay completed.
 
-For full Alpine / Anvil SLURM deployment details see
+For SLURM deployment details see
 [docs/hpc-deployment.md](docs/hpc-deployment.md).
 
 ### Test pipeline
@@ -370,65 +386,32 @@ with configurable probability (default 30%) to generate realistic retry telemetr
 
 ---
 
-## Production Deployment
+## Production deployment
 
-The control plane runs on **Cloudflare** (the v2 Worker). The catalog service and the
-dashboard run **self-hosted on `onclappc02`** as a Docker Compose stack behind the
-shared Traefik reverse proxy on `cancerdatasci.org`, using the shared `pg_main` Postgres
-cluster (one database per app — this app owns `nf_telemetry`). The migration off Cloud Run
-+ Cloud SQL completed in May 2026.
+**The [deployment guide](deploy/DEPLOY.md) has the steps.** Nothing deploys automatically, so a merged
+change isn't live until someone deploys it.
 
-> **Since 2026-12-18 ([ADR 0014](docs/adr/0014-control-plane-on-workers-hyperdrive-planetscale.md), M8 #378):**
-> the Worker stores the control plane in PlanetScale Postgres through Hyperdrive, not Durable
-> Objects. Events write straight to Postgres; there is no R2 event log and no ingester. Its
-> schema is the `planetscale` Alembic chain, applied by the `ops` Actions workflow
-> (`gh workflow run ops.yml -f target=production -f task=migrate`). The source catalog,
-> `nf-etl`, `nf-meta` and the dashboard stay on onclappc02.
-
-| Component | Service |
+| Component | Where it runs |
 |-----------|---------|
-| Control plane | Cloudflare Worker `nf-telemetry.seandavi.workers.dev` on PlanetScale Postgres (`cdsci` cluster, database `nf_telemetry`) via Hyperdrive; `npm run deploy:production` from `cf/` (staging: `npm run deploy`; see [`cf/README.md`](cf/README.md)) |
-| Catalog service | `nf_telemetry_api` container, Traefik route `nf-telemetry.cancerdatasci.org` |
-| Frontend | `nf_telemetry_frontend` container (nginx), Traefik route `cmgd.cancerdatasci.org` (Cloudflare-proxied); its API origin is the v2 Worker (`FRONTEND_API_URL`) |
-| Data tooling | `nf-etl` / `nf-meta` on the host ([nf-etl runbook](docs/etl-runbook.md)) |
-| Database | shared `pg_main` cluster, database `nf_telemetry` |
-| Host | `onclappc02` (`140.226.4.71`) |
+| Control plane | Cloudflare Worker `nf-telemetry.seandavi.workers.dev`, on PlanetScale Postgres (`cdsci` cluster, database `nf_telemetry`) through Hyperdrive |
+| Dashboard | `nf_telemetry_frontend` container (nginx) on `onclappc02`, `cmgd.cancerdatasci.org` (Cloudflare-proxied). A move to its own Worker is planned (#550) |
+| Data tooling | `nf-etl` and `nf-meta` on the `onclappc02` host ([nf-etl runbook](docs/etl-runbook.md)) |
+| Metadata source catalog | shared `pg_main` cluster on `onclappc02`, database `nf_telemetry` |
+| v1 API, retiring | `nf_telemetry_api` container on `onclappc02`, `nf-telemetry.cancerdatasci.org` (#551) |
 
-**The canonical runbook is [`deploy/onclappc02/README.md`](deploy/onclappc02/README.md)** —
-first-time setup, secrets, DB topology, and the routine deploy. Read it before deploying.
+> **Migrate before the next Worker deploy.** `main` has PlanetScale migrations that production
+> didn't have on 2027-01-01 (#579 and the circuit breaker, #582). Deploying the Worker without them breaks
+> claims. The [deployment guide](deploy/DEPLOY.md#deploy-the-worker) has the order.
 
-### Routine deploy
-
-From a checkout on `onclappc02`:
-
-```bash
-git checkout main && git pull          # the build context is the working tree
-just deploy-onclappc02                  # fetch secrets → build API image → recycle container
-```
-
-`just deploy-onclappc02` refreshes `.env.secrets` from GCP Secret Manager, rebuilds the API
-image from the working tree, and recreates the container (~30s of 503 while it restarts;
-clients retry). Verify:
-
-```bash
-docker ps --filter name=nf_telemetry_api                # healthy?
-curl -sS https://nf-telemetry.cancerdatasci.org/health   # 200
-```
-
-### Database migrations
-
-Not run by the deploy target. If a change adds a migration, run it from the host first
-(`pg_main` only resolves inside Docker, so use `127.0.0.1` from the host) — see the
-runbook's migrations section.
+`just deploy-onclappc02` rebuilds only the retiring v1 API. It deploys neither the Worker nor the
+dashboard. [`deploy/onclappc02/README.md`](deploy/onclappc02/README.md) covers that host.
 
 ### Secrets
 
-Source of truth is **GCP Secret Manager** (project `cdsci-infra`). Two derived, gitignored
-runtime files: `.env` (DB URI + hostnames) and `.env.secrets` (OAuth + session, generated
-by `deploy/onclappc02/fetch-secrets.sh`). Never hand-maintain a parallel copy. Full table
-and rotation steps are in the runbook.
+Source of truth is **GCP Secret Manager** (project `cdsci-infra`). Worker secrets, the Hyperdrive
+configuration and the `.env` files on `onclappc02` are derived from it. Never hand-maintain a parallel copy.
 
-> **Important — weblog URL stability:** the weblog URL (`-with-weblog <url>`, today the v2
+> **Important — weblog URL stability:** the weblog URL (`-with-weblog <url>`, today the
 > Worker) is baked into SLURM scripts at submission time. Changing that hostname mid-batch will silently
 > drop telemetry for all in-flight jobs. Always keep the old hostname resolving (or
 > redirect it) until all running Nextflow jobs have finished before cutting DNS over.
@@ -436,20 +419,13 @@ and rotation steps are in the runbook.
 
 ### CORS
 
-The API reads allowed origins from the `CORS_ORIGINS` environment variable
-(comma-separated), set via the compose `environment:` block to the frontend's domain:
-
-```
-CORS_ORIGINS=https://cmgd.cancerdatasci.org
-```
-
-Nextflow weblog POSTs and `nf_client.run_wrapper` events are server-to-server and are not
-subject to CORS, so the HPC endpoint does not need to be in the allowlist.
+The Worker allows the browser origins in `CORS_ORIGINS` (`cf/wrangler.jsonc`, comma-separated): the
+dashboard and local Vite. Nextflow weblog POSTs and `nf_client.run_wrapper` events are server-to-server and
+don't need an entry.
 
 ### Legacy: Cloud Run + Cloud SQL (retired May 2026)
 
-The stack originally ran on Cloud Run (`nf-telemetry`, us-central1) with Cloud SQL and
-Firebase Hosting. That path is retired; the `just build-api` / `deploy-api` /
-`deploy-frontend` recipes, `deploy/cloudrun.yaml`, and `cloudbuild.yaml` remain only for
-historical reference and possible rollback while the GCP resources still exist (teardown
-status tracked in `deploy/onclappc02/README.md`).
+The original stack ran on Cloud Run, Cloud SQL and Firebase Hosting. The `just build-api` / `deploy-api` /
+`deploy-frontend` recipes, `deploy/cloudrun.yaml`, `cloudbuild.yaml`, `firebase.json` and `.firebaserc` are
+historical: don't run them. What has to be checked before they are removed is listed in the
+[deployment guide](deploy/DEPLOY.md#still-to-verify).

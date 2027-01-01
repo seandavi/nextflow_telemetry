@@ -42,32 +42,17 @@ Please be respectful and considerate in all interactions. We follow the [Contrib
 
 ## Development Setup
 
-### Prerequisites
+The production server is the Cloudflare Worker in `cf/`. The Python API in
+`src/nextflow_telemetry/{main.py,routers/,services/}` is being retired (#551), so please don't add
+features there.
 
-- Python 3.11+ with [uv](https://docs.astral.sh/uv/)
-- Node 18+ with npm (for the React dashboard)
-- PostgreSQL (or Docker for the Compose stack)
-- [just](https://github.com/casey/just) command runner
-
-### Install dependencies
+Prerequisites, the local stack and the checks for each part of the repo are in the README:
+[Development](README.md#development). In short:
 
 ```bash
-uv sync --group dev      # Python dev dependencies
-cd frontend && npm install   # Frontend dependencies
-```
-
-### Start the development stack
-
-```bash
-just up-db      # Start PostgreSQL via Docker Compose
-just migrate    # Run Alembic migrations
-just run        # Start the API server with hot reload (BLOB_STORE_URL is required; this defaults it to ./.blobs)
-```
-
-For the frontend:
-
-```bash
-cd frontend && npm run dev
+just sync                   # Python dependencies
+(cd cf && npm ci)           # Worker dependencies
+just v2-local               # local Postgres + the Worker on http://127.0.0.1:8787
 ```
 
 ---
@@ -80,12 +65,10 @@ cd frontend && npm run dev
    git checkout -b feature/my-feature
    ```
 
-2. Follow the project coding style:
-   - PEP 8 with 4-space indentation.
-   - `snake_case` for functions, variables, and module names.
-   - Keep route handlers thin — move logic into `services/`.
-   - Use SQLAlchemy Core (non-ORM) for database queries.
-   - Prefer logging over `print` statements.
+2. Follow the project coding style ([AGENTS.md](AGENTS.md#coding-style)):
+   - Keep route handlers thin; control-plane SQL belongs in `cf/src/control-store.ts`.
+   - Python: PEP 8 with 4-space indentation, `snake_case`, SQLAlchemy Core (non-ORM), and logging
+     over `print`.
 
 3. Keep commits focused and use an imperative subject line, e.g.:
    - `feature: add retry metrics endpoint`
@@ -96,26 +79,22 @@ cd frontend && npm run dev
 
 ## Testing
 
-Run the full check suite before opening a PR:
+Run the checks for what you changed before opening a PR:
 
 ```bash
-just check      # mypy type-check + pytest
+# cf/
+just worker-db                               # Postgres for the tests (Docker)
+(cd cf && npm run typecheck && npm test)
+just v2-local                                # in another terminal, then:
+just contract
+
+# Python, packages/nf_client/, frontend/
+just ci                                      # mypy, pytest, nf-client tests, frontend build and check
 ```
 
-Or run individual steps:
+Without Docker, `just typecheck` and `just test-offline` still run.
 
-```bash
-uv run mypy src/nextflow_telemetry   # type checking
-uv run pytest                    # unit/integration tests
-```
-
-Minimum checks:
-
-- `GET /health` responds with 200.
-- `POST /telemetry` successfully writes an event to Postgres.
-- `uv run mypy src/nextflow_telemetry` reports no errors.
-
-When adding non-trivial logic, please include corresponding tests under the `tests/` directory using the `test_*.py` naming convention.
+When adding non-trivial logic, please include tests: `cf/test/*.test.ts` for the Worker, `contract/` for the wire protocol, `tests/test_*.py` for Python.
 
 ---
 

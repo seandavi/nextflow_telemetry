@@ -10,21 +10,21 @@ help:
 	@echo "  just sync          Install/update local dev dependencies (.venv) with uv."
 	@echo "  just doctor        Show key tool versions (uv, python, docker compose)."
 	@echo ""
-	@echo "Local API workflows"
+	@echo "Local v1 API (retiring, #551; for the Worker use v2-local below)"
 	@echo "  just run           Run FastAPI locally on http://localhost:8000 with reload."
 	@echo "  just health        Check the local health endpoint and pretty-print status."
 	@echo "  just sample-post   Send a minimal telemetry payload to the local API."
 	@echo ""
 	@echo "Quality checks"
-	@echo "  just test          Run pytest suite (tests/test_api.py and future tests)."
+	@echo "  just test          Run the pytest suite (tests marked db need Docker)."
 	@echo "  just test-offline  Run the tests that need no Docker."
 	@echo "  just typecheck     Run mypy against nextflow_telemetry package."
 	@echo "  just check         Run typecheck then tests (good pre-commit baseline)."
-	@echo "  just ci            CI-equivalent local gate: typecheck, tests, nf-client, frontend."
+	@echo "  just ci            Same as checks.yml: typecheck, tests, nf-client, frontend. Not the Worker: cf/README.md."
 	@echo ""
 	@echo "Data and dispatch"
-	@echo "  just seed          Register samples + workflow from ArtachoA_2021_sample.tsv."
-	@echo "  just daemon        Run nf-client daemon: claim+run batches until no pending jobs."
+	@echo "  just seed          v1 API: register samples + workflow (needs nf-client installed; else v2-seed)."
+	@echo "  just daemon        Run nf-client daemon with your own client-local.yaml (needs nf-client installed)."
 	@echo "  just worker-db     Postgres on :55433 (nf_telemetry, nf_cf_test) for the Worker and its tests."
 	@echo "  just v2-local      Run the Worker on miniflare against worker-db (no Cloudflare credentials)."
 	@echo "  just v2-e2e        Nextflow smoke test against a fresh v2-local: happy path and failure profiles."
@@ -32,14 +32,15 @@ help:
 	@echo "  just contract      Run the HTTP contract suite (contract/) against a running v2-local or pg-local."
 	@echo "  just cmd-schema-pin <commit>   Re-pin the cMD data dictionary and regenerate cmd.yaml."
 	@echo ""
-	@echo "Container workflows"
-	@echo "  just up-all        Start API + pgAdmin via docker compose profile 'all' (external DB)."
-	@echo "  just up-api        Start API profile only (uses SQLALCHEMY_URI from .env)."
+	@echo "Container workflows (v1 API)"
+	@echo "  just up-db         Start a local Postgres on :5432."
+	@echo "  just up-all        up-api + pgAdmin."
+	@echo "  just up-api        Start the v1 API and the local Postgres (the API uses SQLALCHEMY_URI from .env)."
 	@echo "  just down          Stop and remove compose services/containers."
 	@echo "  just logs          Tail API container logs for troubleshooting."
 	@echo ""
-	@echo "Production deploy (onclappc02)"
-	@echo "  just deploy-onclappc02   Fetch OAuth secrets from GCP SM, rebuild+restart the API."
+	@echo "Production deploy (deploy/DEPLOY.md; the Worker deploys from cf/ with npm, after its migration)"
+	@echo "  just deploy-onclappc02   Rebuild+restart the retiring v1 API. Not the Worker, not the dashboard."
 	@echo "  just deploy-clients [alpine|anvil|bridges2|fasrc|all] [ref]   Deploy HPC daemons at a pushed commit (FORCE=1 over active runs)."
 
 # Install project + dev dependencies into .venv using uv.
@@ -67,7 +68,7 @@ sample-post:
 	  -d '{"runId":"test123","runName":"test_run","event":"test_event","utcTime":"2024-01-01T00:00:00","metadata":{"workflow":{}},"trace":{}}' \
 	  http://localhost:8000/telemetry | uv run python -m json.tool
 
-# Run Alembic migrations against the local DB (SQLALCHEMY_URI from env).
+# Run the pg_main Alembic chain (source catalog + v1 tables) against SQLALCHEMY_URI.
 migrate:
 	uv run alembic upgrade head
 
@@ -98,11 +99,11 @@ ci:
 up-db:
 	docker compose --profile db up -d
 
-# Start full stack (API + DB + admin UI) via compose profiles.
+# Start the v1 API, a local Postgres and pgAdmin via compose profiles.
 up-all:
 	docker compose --profile all up -d
 
-# Start API service only.
+# Start the v1 API and a local Postgres.
 up-api:
 	docker compose --profile api up -d
 
@@ -218,11 +219,9 @@ daemon:
 	uv run nf-client daemon --config client-local.yaml --batch-size 10
 
 # ── LEGACY Cloud Run deployment (RETIRED May 2026) ─────────────────────────────
-# Production now runs on onclappc02 via `just deploy-onclappc02` (see
-# deploy/onclappc02/README.md). The build-api / deploy-api / deploy-frontend
-# recipes below target the retired Cloud Run + Firebase stack and are kept only
-# for historical reference / possible rollback while the GCP resources exist.
-# Set GCP_PROJECT and REGION env vars (or export them) before using these.
+# Don't run these. Production is the Worker in cf/ (deploy/DEPLOY.md). The build-api /
+# deploy-api / deploy-frontend recipes below target the retired Cloud Run + Firebase
+# stack. They stay until the open checks in deploy/DEPLOY.md ("Still to verify") are done.
 
 GCP_PROJECT := env_var_or_default("GCP_PROJECT", "curatedmetagenomicdata")
 REGION      := env_var_or_default("REGION", "us-central1")
@@ -251,22 +250,23 @@ deploy-frontend:
 	cd frontend && VITE_API_URL=https://nf-telemetry-819875667022.us-central1.run.app npm run build
 	firebase deploy --only hosting
 
-# Run Alembic migrations against a target DB.
+# Run the pg_main Alembic chain against a target DB (deploy/onclappc02/README.md).
+# Not the production control plane: that is `alembic -n planetscale`, run by the ops workflow.
 # Usage: SQLALCHEMY_URI=postgresql://... just migrate-prod
 migrate-prod:
 	uv run alembic upgrade head
 
 # ── onclappc02 (self-hosted) ──────────────────────────────────────────────────
 
-# End-to-end deploy of a code change to the onclappc02 stack:
+# Rebuild the retiring v1 API (#551). This is not how control-plane changes or the dashboard
+# ship: see deploy/DEPLOY.md. Steps:
 #   1. fetch OAuth/session secrets from GCP Secret Manager → .env.secrets
 #   2. rebuild the API image with the current working tree
 #   3. recycle the API container
 #
 # Run from any branch — the build context is the repo root, so whatever
-# you have checked out is what gets deployed. Migrations are NOT run here;
-# do `SQLALCHEMY_URI=$(grep ^SQLALCHEMY_URI deploy/onclappc02/.env | cut -d= -f2-) just migrate-prod`
-# from this host first if you've added one.
+# you have checked out is what gets deployed. Migrations are NOT run here; run
+# them first, as in deploy/onclappc02/README.md ("pg_main migrations").
 deploy-onclappc02:
 	cd deploy/onclappc02 && ./fetch-secrets.sh
 	cd deploy/onclappc02 && docker compose build nf_telemetry_api

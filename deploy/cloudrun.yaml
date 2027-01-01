@@ -1,3 +1,4 @@
+# HISTORICAL: the Cloud Run service retired in May 2026. Don't deploy it (deploy/DEPLOY.md).
 apiVersion: serving.knative.dev/v1
 kind: Service
 metadata:
