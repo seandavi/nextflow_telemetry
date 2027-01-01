@@ -40,6 +40,12 @@ describe("dead-letter admin", () => {
     expect(list.items[0].reason).not.toBe("");
   });
 
+  it("gives the failure reason in the jobs list", async () => {
+    const { items } = S.JobList.parse(await (await get(`/api/workflows/${a.pk}/jobs?status=failed`)).json());
+    const letters = (await (await get(`/api/admin/dead-letter?workflow_pk=${a.pk}`)).json()) as any;
+    expect(items.map((i) => [i.job_id, i.failure_reason])).toEqual([[a.job, letters.items[0].reason]]);
+  });
+
   it("filters by workflow_pk, collection and resolved, and rejects bad values", async () => {
     expect(await total(`workflow_pk=${a.pk}`)).toBe(1);
     expect(await total("collection=dlb")).toBe(1);
@@ -81,6 +87,8 @@ describe("dead-letter admin", () => {
     const jobs = (pk: number) => get(`/api/workflows/${pk}/job-summary`).then((r) => r.json()) as Promise<any>;
     expect((await jobs(a.pk)).pending).toBe(1);
     expect((await jobs(b.pk)).failed).toBe(1);
+    const requeued = (await (await get(`/api/workflows/${a.pk}/jobs`)).json()) as any;
+    expect(requeued.items[0]).toMatchObject({ status: "pending", failure_reason: null });
     expect(await total(`resolved=true&workflow_pk=${a.pk}`)).toBe(1);
     expect(await (await requeue({ job_ids: [] })).json()).toEqual({ requeued: 0 });
     expect(await (await requeue({ workflow_pk: a.pk })).json()).toEqual({ requeued: 0 });
