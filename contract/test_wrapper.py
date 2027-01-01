@@ -55,6 +55,19 @@ def test_wrapper_lifecycle(api: httpx.Client, edge: httpx.Client, ns: str, lag: 
     ]
 
 
+def test_slurm_state(api: httpx.Client, edge: httpx.Client, ns: str, lag: float) -> None:
+    run = _submitted_run(api, f"{ns}-slurmstate")
+    event = {"type": "slurm_state", "state": "PENDING", "reason": "Priority"}
+    accepted = validate(schemas.RunEventAccepted, run_event(edge, run, event), 201)
+    assert accepted.type == "slurm_state"
+
+    def stored() -> None:
+        detail = run_detail(api, run)
+        assert (detail["last_known_slurm_state"], detail["slurm_reason"]) == ("PENDING", "Priority")
+
+    eventually(stored, lag)
+
+
 def test_wrapper_exit_nonzero(api: httpx.Client, edge: httpx.Client, ns: str, lag: float) -> None:
     run = _submitted_run(api, f"{ns}-wrapperfail")
     validate(schemas.RunEventAccepted, run_event(edge, run, {"type": "wrapper_exited", "exit_code": 1}), 201)
