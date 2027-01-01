@@ -156,7 +156,7 @@ produces a new immutable catalog snapshot while the prior one stays readable (ti
 
 ### Phase 6 — Observability & staleness alert (thin)
 > **Built (#158):** `nf-etl status` exits 1 on a stalled ingest and `nf-etl-status.timer` runs it daily; see
-> [the runbook](etl-runbook.md#stall-alert). The freeze and `heartbeat-watchdog` mentioned below no longer exist.
+> [the runbook](etl-runbook.md#stall-alert). `nf-etl freeze`, mentioned below, is gone (ADR 0011).
 
 Log every tick; a deliberately-stuck ingest (backlog growing for > T hours with no successful ingest) surfaces via
 `nf-etl status` and a log-level alert — same shape as the `heartbeat-watchdog`. Update the design docs' "next steps".
