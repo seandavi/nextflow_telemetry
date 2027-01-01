@@ -26,7 +26,7 @@ from test_control_plane_migration import (
 KEPT_TABLES = (
     "studies", "study_aliases", "samples", "readset_runs", "collections",
     "collection_samples", "workflows", "runs", "jobs", "dead_letter", "daemons",
-    "curation_decisions", "deadline_sweep", "submissions",
+    "curation_decisions", "deadline_sweep", "submissions", "cluster_breakers",
 )
 BASELINE_TABLES = {*KEPT_TABLES, "task_events", "alembic_version"}
 NOW = datetime(2026, 11, 30, tzinfo=timezone.utc)
@@ -51,7 +51,7 @@ def baseline_url(db_asyncpg_url: str) -> str:
 def test_baseline_tables(baseline_url: str) -> None:
     async def check(con: AsyncConnection) -> None:
         assert await _table_names(con) == BASELINE_TABLES
-        assert await _all(con, "select version_num from alembic_version") == [("f6a3c9d5",)]
+        assert await _all(con, "select version_num from alembic_version") == [("a7b4d0e6",)]
 
     _with_connection(baseline_url, check)
 

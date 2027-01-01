@@ -227,6 +227,7 @@ no-op on an already-closed run.
 | `/admin/{reconcile-jobs,reset-running,close-run,dead-letter,requeue-dead-letter,job-priority,dispatchability,stats}` | full; `dead-letter` is a GET with `workflow_pk`, `collection` and `resolved` filters, and `requeue-dead-letter` takes optional `workflow_pk`, `collection` and `job_ids` (no body requeues everything; an unknown key is a 422) |
 | `/jobs/completion-timeline` | Worker only (#117): jobs completed and jobs left per UTC day for the active versions, and the rolling 24 h, prior 24 h and 7 d counts. One pass over `jobs` (`src/completion-timeline.ts`) |
 | `/metrics/processes/running` | full (reads `task_events` of the runs with `status = 'running'`) |
+| `/admin/breakers`, `/admin/breakers/{cluster}/{open,close}` | Worker only (#560): the circuit breaker of each cluster, see below |
 | `/admin/export` | full, reads the frozen `ControlDO`/`SinkDO` (the M8 `v2_import` source) |
 | `/admin/archive-retired` | full: archives retired versions' jobs to `archive/jobs/<pk>/` (also the `0 6 * * *` Cron Trigger) |
 | `/dispatch/requeue-expired`, `/admin/expire-stale-runs`, `/admin/heartbeat-watchdog` | **deprecated no-ops** — expiry is the `* * * * *` Cron Trigger. v1-shaped success bodies + `Deprecation: true`. |
@@ -257,10 +258,37 @@ daemon and run wrapper touch.
 - Job: `pending → claimed → submitted → running → completed | failed`, dead-letter at retry budget.
 - Run: `claimed → submitted → running → completed | expired | failed`.
 - Claim TTL 5 min; a claim that expires burns no retry (nothing was attempted).
+- A failed launch burns no retry either, up to 3 times per job (new in v2, see below).
 - `MARK_COMPLETE` sentinel completes a sample the moment it lands; a late one never flips a terminal job.
 - Sample identity is the content address of its sorted, deduplicated SRR set.
 - Collection membership rows are the truth, never a `metadata.cohort` key (ADR-0005).
 - Run classification (`active` / `stalled` / `wrapper-failed` / `ended-no-log` / …) ported verbatim.
+
+## Circuit breaker per cluster (#560)
+
+A **failed launch** is a wrapper that exits non-zero within 10 minutes of starting Nextflow
+(`duration_seconds`), when no `started` or task event arrived from Nextflow. Its jobs return to
+`pending` without using a retry, up to 3 times each (`jobs.launch_failures`); after that they pay,
+so a sample that breaks the launch still ends in dead letter.
+
+`cluster_breakers` has one row per cluster:
+
+- **closed**: claims work. Two failed launches in a row open it.
+- **open**: `POST /dispatch/batch` answers 204 with the reason in `X-Claim-Refused`. After 30 minutes
+  the next claim gets one sample as a probe, preferring a job with few failed launches over a high
+  priority. Only one probe is in flight at a time. If it ends without launching, the wait doubles, up
+  to 4 hours. Any run that launches on the cluster closes the breaker, on the first sign of its launch:
+  `started`, a task event, a `MARK_COMPLETE` that completes a sample (also the shutdown watchdog's replay,
+  which has no `task_id`), `completed` or a wrapper exit of 0. A non-zero exit after 10 minutes with none
+  of these uses a retry but is no proof of a launch, so a probe that ends that way doubles the wait.
+  If the probe's run is gone or closed but the breaker still waits for it (a rolled-back Worker closed
+  it), the next claim is a new probe.
+- **held**: opened by an admin (`POST /admin/breakers/{cluster}/open`, optional `{"reason": …}`). No
+  probes, and a launch doesn't close it; only `POST /admin/breakers/{cluster}/close` does.
+
+Only claims that name their `cluster` take part. Runs without one never open a breaker, and their
+failed launches use a retry as before. The thresholds are constants in `src/control-store.ts`, chosen
+as starting points. The health report flags every breaker that isn't closed.
 
 ## Sample keys: md5 and readset ids (ADR-0007)
 
