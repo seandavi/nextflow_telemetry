@@ -98,11 +98,8 @@ The backbone of any health/failure report. All GET. Common filters:
 
 ## Read-only vs. mutating (important for unattended runs)
 
-Everything above is **GET / read-only** and safe to poll on a schedule. These
-**mutate dispatch state** and must never fire in an unattended report —
-gate them behind a human:
-`POST /api/admin/reconcile-jobs`, `/reset-running`, `/requeue-dead-letter`,
-`/close-run`, `/job-priority`, `/breakers/{cluster}/open|close`, and all `PATCH /api/workflows/*`.
+**Only GET requests are safe in an unattended report.** Every POST, PUT, PATCH and DELETE
+changes state: gate it behind a human.
 
 ## Quick recipes
 
@@ -148,6 +145,6 @@ curl -s -X POST -H "Authorization: Bearer $NF_OPERATOR_TOKEN" "$API/api/admin/re
 `queued` · `active` · `stalled` · `completed` · `failed` · `expired` · `wrapper-failed` · `ended-no-log`
 
 Decision order: `wrapper_exit_code` non-zero → `wrapper-failed`; else claimed or submitted
-with no heartbeat → `queued`; else non-terminal + last signal older than 15 min →
-`stalled`, otherwise `active`; else terminal but no `.nextflow.log`
+with no heartbeat → `queued`; else non-terminal + last heartbeat (if none, `submitted_at`, else
+`claimed_at`) older than 15 min → `stalled`, otherwise `active`; else terminal but no `.nextflow.log`
 uploaded → `ended-no-log`. See `cmgd-triage` for what each means and what to do.

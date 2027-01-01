@@ -145,22 +145,37 @@ was killed, not a task.
   client yaml (`submission.defaults.mem`) and resubmit.
 
 ### `queued` (claimed or submitted, no heartbeat yet)
-Read the run's `status`; the two cases differ:
-- `claimed`: the daemon hasn't confirmed a submission, so this is not queue wait. The sweep
-  returns the jobs to `pending` 5 min after `claimed_at`. If the run is still `claimed` well after
-  that, check the sweep (**Deadlines and the sweep** below).
-- `submitted`: look up its `executor_job_id` on the cluster with `squeue -j <executor_job_id>`.
-  PENDING is queue wait, not a bug, for up to 7 days. RUNNING for more than a few minutes means
-  the wrapper's heartbeats aren't arriving. If the job is gone, find out why with `sacct -j`; the run
-  stays open until the 7-day deadline unless someone closes it (`close-run` below).
+Look for the SLURM job first (**Find a run's SLURM job** below), whatever the run's `status`.
+- `claimed`: no submission was confirmed, but a job may exist: the daemon submits to SLURM first
+  and reports afterwards, and the report can fail. The sweep returns the jobs to `pending` 5 min
+  after `claimed_at`, even if that job is still queued or running, so a live job here can process
+  the same samples as the run that claims them next. Still `claimed` well after that: see
+  **Deadlines and the sweep** below.
+- `submitted`: PENDING is queue wait, not a bug, for up to 7 days. RUNNING for more than a few
+  minutes means the wrapper's heartbeats aren't arriving. If the job is gone, `sacct` says why; the
+  run stays open until the 7-day deadline unless someone closes it (`close-run` below).
 
-### `stalled` (non-terminal, last signal > 15 min old)
-The sweep fails a run 10 min after its last heartbeat, so a run shouldn't get this far.
-- `last_heartbeat_at` is set: either the sweep missed the run, or it moved the deadline out after
-  an outage. Tell which before acting (**Deadlines and the sweep** below).
-- `last_heartbeat_at` is null: Nextflow started but the wrapper never sent a heartbeat.
-  Only the 7-day submit deadline applies. Check `squeue -j <jobid>` and the wrapper's
-  captured stdout (`wrapper_output_log`).
+### `stalled` (non-terminal, heartbeat > 15 min old)
+Find the SLURM job; if it is alive, read its output file on the cluster,
+`$NF_TEL_LOGS/slurm-<jobid>.out`. The API has `wrapper_output_log` only after the wrapper exits.
+- `last_heartbeat_at` is set: the sweep should have failed the run 10 min after it. See
+  **Deadlines and the sweep** below.
+- `last_heartbeat_at` is null: Nextflow started but no wrapper event arrived. The age is then counted
+  from `submitted_at` (or `claimed_at`), so it includes queue wait and doesn't show that the run is
+  hung. Only the 7-day submit deadline applies.
+
+### Find a run's SLURM job
+`executor_job_id` can be null while the job is alive: the daemon's report failed, or the wrapper
+started before it arrived. The SLURM job name is the run name (`templates/submit_slurm.sh.j2`),
+so search by name, on the run's `cluster` (if null, on every cluster) as the cluster user:
+
+```bash
+squeue --name=<run_name> -o "%i %T %M %R"
+sacct -X -S now-10days --name=<run_name> --format=JobID,State,ExitCode,Submit,End
+```
+
+The job is gone only if `squeue` succeeds and lists nothing, and `sacct` shows it ended or never
+had it. If a command fails, you don't know yet.
 
 ### stuck `pending` (dispatchability says so)
 No active daemon claims this workflow_id.
@@ -195,8 +210,8 @@ fixed; closed issues stay in the ledger.
 
 ## Deadlines and the sweep
 
-Every open run has one deadline. A Cron Trigger on the Worker closes the overdue ones
-every minute (`sweepDeadlines` in `cf/src/control-store.ts`). There is nothing to trigger by hand:
+Every open run has one deadline. A Cron Trigger on the Worker closes overdue runs every minute, up
+to 500 per sweep (`sweepDeadlines` in `cf/src/control-store.ts`). There is nothing to trigger by hand:
 `/dispatch/requeue-expired`, `/admin/expire-stale-runs` and `/admin/heartbeat-watchdog`
 do nothing and answer 200 with zeros, which looks like "nothing was stale".
 
@@ -209,20 +224,9 @@ do nothing and answer 200 with zeros, which looks like "nothing was stale".
 The windows are `CLAIM_TTL_MINUTES`, `SUBMIT_BACKSTOP_HOURS` and `LIVENESS_MINUTES` in
 `cf/wrangler.jsonc`. A closed run's `slurm_reason` says which deadline closed it.
 
-**Inspect (read-only).** The API doesn't return the stored deadlines. Timestamps plus the windows
-above give only a nominal estimate: after an outage the sweep moves the stored deadlines later
-(`deadline.sweep.grace` below) and the timestamps don't show it.
-
-```bash
-for s in claimed submitted running; do
-  curl -s "$API/api/runs?status=$s&limit=500" | python3 -c '
-import sys, json
-for r in json.load(sys.stdin)["runs"]:
-    print(r["run_name"], r["status"], *(f"{k}={r[k]}" for k in ("claimed_at", "submitted_at", "started_at", "last_heartbeat_at")))'
-done; date -u +now=%FT%TZ
-```
-
-With SQL access to the Worker's Postgres, read the stored deadlines:
+**Is a run overdue?** The API returns the timestamps (`GET /api/runs/{run_name}`) but not the stored
+deadline, which is later than the table says if the sweep moved it after an outage. With SQL access
+to the Worker's Postgres:
 
 ```sql
 select now() - last_swept_at as since_last_sweep from deadline_sweep;  -- healthy: about a minute or less
@@ -230,35 +234,26 @@ select run_name, status, claim_expires_at, submit_deadline, liveness_deadline fr
  where least(claim_expires_at, submit_deadline, liveness_deadline) < now() - interval '2 minutes';  -- healthy: no rows
 ```
 
-**A stored deadline is more than 2 min overdue, or a nominal one is and you have no SQL.** A nominal
-deadline alone doesn't prove a missed sweep: look for the cause in the sweep logs before reporting it
-or closing the run. Watch the Worker for a few minutes: `cd cf && npx wrangler tail`
-(needs `CLOUDFLARE_API_TOKEN`, see `cf/README.md`). Each sweep is a `* * * * *` scheduled event;
-one that finds nothing due, or only runs whose rows are locked, logs nothing else. `tail` shows
-only new events; for earlier ones, search the Worker's logs in the Cloudflare dashboard.
-- An event every minute, with no exception and none of the messages below: the trigger is firing, but
-  that says nothing about your run. Its stored deadline may be later (look for an earlier
-  `deadline.sweep.grace`), or another transaction may hold its row, in which case every sweep skips it
-  without logging. Recheck the run after a few minutes. If it is still open and overdue and the logs
-  don't explain it, have someone with SQL access read its stored deadline before you call it healthy
-  or close it. A stored deadline that stays overdue here points to a locked row.
-- No `* * * * *` event: the Cron Trigger isn't firing. It can take about 10 min to start after
-  a deploy. Otherwise check the Worker's Cron Triggers in the Cloudflare dashboard.
+**Why is it still open?** Watch the sweeps for a few minutes with `cd cf && npx wrangler tail` (needs
+`CLOUDFLARE_API_TOKEN`, see `cf/README.md`); earlier logs are in the Cloudflare dashboard.
+- No `* * * * *` event: the Cron Trigger isn't firing. After a deploy it can take about 10 min to start.
 - The event ends in an exception: usually the database. Check `GET /api/health/db`.
-- `deadline.sweep.transition_failed <run>`: closing that run fails; the others still go through.
 - `deadline.sweep` with `"skipped":true` every minute: another transaction holds the `deadline_sweep` row.
-- `deadline.sweep.grace`: sweeps had stopped for over 10 min, so the first one back moved every
-  deadline out by the gap. Those runs close later than the table says; that is intended. It is
-  logged once, when sweeps resume, so look for it in the earlier logs.
+- `deadline.sweep` with counts adding up to about 500: a backlog; later sweeps get to the rest.
+- `deadline.sweep.transition_failed <run>`: closing that run fails; the others still go through.
+- `deadline.sweep.grace`: sweeps had stopped for over 10 min, so the first one back moved the open
+  runs' deadlines out by the gap, as intended. Logged once, and only if it moved any.
+- None of these: the logs don't clear the run, because a sweep skips a locked row without logging it.
+  Get the stored deadline by SQL before calling the run healthy or closing it. One that stays overdue
+  means a locked row, or a backlog if the query lists more than 500 runs.
 
-Report a missing sweep; redeploying the Worker is the owner's call. To free one run
-meanwhile, use `close-run` below.
+Report a missing sweep; redeploying the Worker is the owner's call.
 
 ## Recovery actions
 
 **These mutate dispatch state — never run them in an unattended report.** Reserve
-for a human-driven recovery; after any of them, confirm via `job-summary`. They need
-the operator token (401 without it).
+for a human-driven recovery. They need the operator token (401 without it). Afterwards confirm
+via `job-summary`, or `GET /api/admin/breakers` after closing a breaker.
 
 ```bash
 API=https://nf-telemetry.seandavi.workers.dev
@@ -270,13 +265,15 @@ op "$API/api/admin/close-run" -d '{"run_name": "<run_name>"}'        # one dead 
 op "$API/api/admin/breakers/<cluster>/close"                         # cluster fixed: claim now, don't wait for the probe
 op "$API/api/admin/reset-running?workflow_pk=<pk>"                   # last resort: all running AND failed jobs → pending
 ```
-- `close-run`: first check with `squeue -j <executor_job_id>` that the driver job is gone; this
-  doesn't cancel it. The run is marked `completed`, and its unfinished jobs use a retry or go to the DLQ.
+- `close-run` doesn't cancel the SLURM job, and it frees the run's samples to be processed again. First
+  confirm that the job is gone (**Find a run's SLURM job** above); a null `executor_job_id` or a
+  `claimed` status doesn't show that. The run is marked `completed`, and its unfinished jobs use a
+  retry or go to the DLQ.
 - `reset-running` takes the jobs away from live runs too, so their samples get processed
-  twice. Use it only when none of that workflow's runs is alive.
+  twice. Use it only when none of that workflow's runs has a live SLURM job.
 
 After requeue/reset, run `reconcile-jobs` is NOT needed (jobs already exist); the
-daemon will reclaim on its next poll. Confirm via job-summary.
+daemon will reclaim on its next poll.
 
 ## Gotchas
 
