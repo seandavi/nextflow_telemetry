@@ -8,6 +8,7 @@ import subprocess
 import threading
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 import typer
@@ -348,8 +349,11 @@ def test_daemon_reports_a_failed_fetch_backs_off_and_recovers(monkeypatch, tmp_p
 
     monkeypatch.setattr(cli, "JobClient", Client)
     monkeypatch.setattr(cli, "submit_to_scheduler", submit)
-    monkeypatch.setattr(cli.time, "sleep", sleep)
-    monkeypatch.setattr(pipeline_mirror.time, "monotonic", lambda: clock["now"])
+    # Replace the modules' `time`, not time.sleep itself: subprocess polls git with time.sleep,
+    # so a slow git would advance the clock.
+    fake_time = SimpleNamespace(sleep=sleep, monotonic=lambda: clock["now"])
+    monkeypatch.setattr(cli, "time", fake_time)
+    monkeypatch.setattr(pipeline_mirror, "time", fake_time)
     monkeypatch.setattr(cli.signal, "signal", lambda *a: None)
     # A mirror launch must not depend on GitHub's verdict on the token.
     monkeypatch.setattr(cli.CredentialCheck, "_github", lambda self, token: pytest.fail("asked GitHub"))

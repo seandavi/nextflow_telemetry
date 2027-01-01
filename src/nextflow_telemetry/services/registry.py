@@ -422,6 +422,7 @@ async def list_jobs(conn: AsyncConnection, pk: int, *, status: str | None, after
             sample_key.label("sample_key"),
             jobs_tbl.c.status,
             jobs_tbl.c.completed_at,
+            jobs_tbl.c.failure_reason,
             samples_tbl.c.sample_id,
             samples_tbl.c.readset_id,
             samples_tbl.c.ncbi_accession,

@@ -99,6 +99,7 @@ class JobListItem(Loose):
     sample_key: str
     status: str
     completed_at: Iso | None
+    failure_reason: str | None
     sample_id: str | None
     readset_id: str | None
     ncbi_accession: str | None
