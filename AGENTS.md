@@ -12,7 +12,7 @@ Cross-repo skills (release, config, pipeline-change, ADRs) live in ../cmgd_home;
 | **Dashboard** | `frontend/` | nginx container on onclappc02, `cmgd.cancerdatasci.org` | reads the Worker; moving it to Cloudflare is planned (#550) |
 | **HPC client** | `packages/nf_client/` | cluster login nodes | claims from the Worker |
 | **Data tools** | `nf-etl`, `nf-meta` in `src/nextflow_telemetry/{etl,meta}/` | onclappc02 host | shared lake; source catalog in `nf_telemetry` on `pg_main` |
-| **v1 API (FastAPI)** | `src/nextflow_telemetry/{main.py,routers/,services/}`, `Dockerfile` | container on onclappc02, `nf-telemetry.cancerdatasci.org` | **retiring** (#551, code removal #595). Serves no clusters and no dashboard; its control-plane tables are empty |
+| **v1 API (FastAPI)** | `src/nextflow_telemetry/{main.py,routers/,services/}`, `Dockerfile` | container on onclappc02, `nf-telemetry.cancerdatasci.org` | **retiring** (#551, code removal #595). Serves no clusters and no dashboard; it still answers, with frozen pre-cutover data, so never use its hostname to check production |
 
 **New control-plane work goes in `cf/`** (TypeScript). Don't add features to the v1 routers and
 services. Python stays for both Alembic chains, `nf-etl`, `nf-meta` and `nf-client`.

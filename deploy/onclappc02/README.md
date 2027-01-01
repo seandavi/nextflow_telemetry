@@ -45,8 +45,8 @@ The API origin is `FRONTEND_API_URL` in `.env`, baked in at build time. It defau
 must list `https://${FRONTEND_HOST}`. To roll back, check out the previous commit and run the same
 build.
 
-**Don't point the dashboard back at v1.** That was the rollback before the cutover. v1's
-control-plane tables on `pg_main` are empty (#551), so the dashboard would show no data.
+**Don't point the dashboard back at v1.** That was the rollback before the cutover. v1
+still answers, but only with its own frozen history (the `v1_*` tables, #551), not production's data.
 
 ## v1 API (retiring)
 
