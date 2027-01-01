@@ -11,7 +11,8 @@ with its state in PlanetScale Postgres through Hyperdrive since 2026-12-18
 |---|---|---|
 | ✓ | Control plane, submissions, historical metrics and the deadline sweep run in the Worker on Postgres | `cf/README.md` |
 | ✓ | Smoke tests can't write to production | #586 |
-| → | **Merged and migrated (staging and production), Worker not deployed:** run attribution by cluster (#579) and the circuit breaker (#582) | [`deploy/DEPLOY.md`](../deploy/DEPLOY.md#deploy-the-worker) |
+| ✓ | Run attribution by cluster (#579), circuit breaker (#582) and the `slurm_state` check (#599): deployed 2027-01-01 (`f173399e`) | [`deploy/DEPLOY.md`](../deploy/DEPLOY.md#deploy-the-worker) |
+| → | Update `nf-client` on the clusters so that claims send a cluster name. Until then #579 and #582 do nothing for them | `just deploy-clients <cluster>` |
 | ○ | Planned: deploy from `main` with Workers Builds | #549 |
 | ○ | Planned: move the dashboard to its own Worker (today it is a container on onclappc02) | #550 |
 | ○ | Stop the v1 Python API, then move its hostname to the Worker; remove its code | #551, #595 |
