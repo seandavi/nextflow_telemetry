@@ -216,6 +216,19 @@ async def test_job_summary_and_keyset_paging(engine: AsyncEngine) -> None:
     assert [j["job_id"] for j in page] == sorted(j["job_id"] for j in page) and len(page) == 2 and len(rest) == 1
     assert rest[0]["job_id"] > page[-1]["job_id"]
     assert len(done) == 1 and done[0]["sample_key"] == done[0]["readset_id"] and done[0]["collections"] == ["pc"]
+    assert done[0]["failure_reason"] is None
+
+
+async def test_list_jobs_gives_the_failure_reason(engine: AsyncEngine) -> None:
+    async with engine.begin() as conn:
+        wf, _ = await registry.register_workflow(conn, workflow("why", max_retries=0, collections=["wc"]), now=NOW)
+        await registry.register_samples(conn, [sample("w1", "SRR1", collection="wc")], now=NOW)
+        await transitions.reconcile_jobs(conn)
+        batch = await transitions.claim_batch(conn, limit=1, workflow_ids=None, workflow_version=None, now=NOW)
+        assert batch is not None
+        await transitions.close_run(conn, batch["run_name"], "failed", "disk full", now=NOW)
+        [job] = await registry.list_jobs(conn, wf["id"], status="failed", after=0, limit=10)
+    assert job["failure_reason"] == "disk full"
 
 
 async def test_list_samples_search_collection_and_facets(engine: AsyncEngine) -> None:
