@@ -55,6 +55,9 @@ bucket, `size` in bytes, `sha256` hex, `rows`) for the public download index (#2
 | `cmgd_humann4a1` | 2.3.0 | bundle MetaPhlAn (`mpa4.1.1_vOct22`), `humann_pathabundance`, `humann_genefamilies_files`; HUMAnN 4 has no pathcoverage |
 | `cmgd_humann4a2` | 2.4.2 | as `cmgd_humann4a1`, plus `baqlava_vgb` (BAQLaVa totals per viral genome bin, RPK) |
 
+**Both HUMAnN 4 registrations have wrong tables and are on hold** (#547): see
+[Release holds](#release-holds).
+
 A registration without a spec is skipped; adding one is an entry in `SPECS`.
 
 ## Environment
@@ -238,6 +241,18 @@ uploaded yet, then the root `index.json` the same way. The root index lists
 every dataset built in the local store, so sync each dataset you build. It
 never deletes anything in the bucket.
 
+### Release holds
+
+`nf-etl publish` and `nf-etl bucketed` refuse a registration listed in `RELEASE_HOLDS`
+(`etl/specs.py`), both to build and to `--sync`. `nf-etl deliver` still runs: it prints a
+warning, and the deliverable's README, METHODS and index page carry the registration's `CAVEATS`.
+`nf-etl mirror` doesn't check: don't mirror a release of a held registration built earlier.
+
+On hold: `cmgd_humann4a1/2.3.0` and `cmgd_humann4a2/2.4.2`, whose HUMAnN 4 tables are wrong
+(#547, found by Levi Waldron; what is affected is in
+[data-access.md](./data-access.md#known-problem-humann-4-tables)). Their rows are still in
+`lake.cmgd.humann_pathabundance`, `humann_genefamilies_files` and `baqlava_vgb`, unmarked.
+The corrected results come from a rerun under a new registration, so these holds stay.
 
 ## Deliverables (#302)
 

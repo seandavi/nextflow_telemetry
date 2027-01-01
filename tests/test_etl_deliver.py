@@ -379,6 +379,12 @@ def test_build_humann4a2_pilot(tmp_path, monkeypatch):
     assert "UNMAPPED is 20.0–20.0% of the row total" in readme
     assert "humann v4.0.0.alpha.2" in readme and "baqlava v1.2.0-devel" in readme  # pre-release
     assert "Patched UniRef file name" in readme  # specs.CAVEATS
+    assert "utility_mapping `demo" in readme
+    for page in ("README.md", "METHODS.md", "index.html"):  # the HUMAnN 4 errors (#547)
+        text = (d / page).read_text()
+        assert "Wrong reactions and pathways." in text and "Levi Waldron" in text
+        assert "Paired-end samples: gene families and BAQLaVa" in text
+    assert "1. **Wrong reactions and pathways.**" in readme  # the first caveat
 
     # MANIFEST.tsv covers every file but itself, the .sha256 and the tarball, with real dims.
     man = {r["file"]: r for r in csv.DictReader((d / "MANIFEST.tsv").open(), delimiter="\t")}

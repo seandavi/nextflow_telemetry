@@ -27,6 +27,7 @@ import argparse
 import json
 import os
 import subprocess
+import sys
 from collections import Counter, defaultdict
 from datetime import UTC, datetime
 from pathlib import Path
@@ -35,7 +36,7 @@ import httpx
 from cdsci.lake import ops  # type: ignore[import-untyped]
 
 from . import engine, lake, publish, source, v2
-from .specs import BRANCHES, SPECS
+from .specs import BRANCHES, RELEASE_HOLDS, SPECS
 
 
 def _registrations(a) -> list[v2.Registration]:
@@ -189,10 +190,18 @@ def cmd_volumes(a) -> None:
         con.close()
 
 
+def _releasable(registration: str) -> tuple[str, str]:
+    """``publish.parse_registration``, refusing a registration in ``RELEASE_HOLDS``."""
+    key = publish.parse_registration(registration)
+    if why := RELEASE_HOLDS.get(key):
+        raise SystemExit(f"{registration} is on hold, not released: {why}")
+    return key
+
+
 def cmd_publish(a) -> None:
     """Build one public release of a registration (ADR-0011), or with --sync upload
     the already-built local dataset. Building never touches the bucket."""
-    workflow_id, version = publish.parse_registration(a.registration)
+    workflow_id, version = _releasable(a.registration)
     if a.sync:
         publish.sync(a.out, publish.dataset_id(workflow_id, version), a.remote, dry_run=a.dry_run)
         return
@@ -219,7 +228,7 @@ def cmd_bucketed(a) -> None:
     the lake and never touches the bucket."""
     from . import bucketed
 
-    workflow_id, version = publish.parse_registration(a.registration)
+    workflow_id, version = _releasable(a.registration)
     if a.sync:
         for cmd in bucketed.sync_commands(a.out, workflow_id, version, a.remote):
             print(" ".join(cmd))
@@ -271,6 +280,9 @@ def cmd_deliver(a) -> None:
     from . import deliver
 
     workflow_id, version = publish.parse_registration(a.registration)
+    if why := RELEASE_HOLDS.get((workflow_id, version)):
+        print(f"warning: {a.registration}: {why}; the deliverable's caveats say so",
+              file=sys.stderr)
     with httpx.Client(timeout=60) as client:
         reg = next((r for r in v2.registrations(client)
                     if (r.workflow_id, r.version) == (workflow_id, version)), None)

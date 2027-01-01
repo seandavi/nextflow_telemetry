@@ -281,10 +281,10 @@ def feature_flags(tables: dict[str, tuple[list[str], list[list]]],
 
 def caveats(reg: Registration, vers: dict[str, Counter], expires: date,
             flags: FeatureFlags) -> list[str]:
-    """Generated caveats (pre-release tools, mixed versions, samples with few
-    features or empty tables: ``feature_flags``), then the registration's hand-written
-    CAVEATS and the expiry."""
-    out = []
+    """The registration's hand-written CAVEATS, first because they say which tables are
+    wrong, then the generated ones (pre-release tools, mixed versions, samples with few
+    features or empty tables: ``feature_flags``) and the expiry."""
+    out = list(CAVEATS.get((reg.workflow_id, reg.version), []))
     pre = sorted(f"{t} {v}" for t, c in vers.items() if t not in NOT_TOOLS
                  and not t.endswith("_image") for v in c if PRERELEASE.search(v))
     if pre:
@@ -317,7 +317,6 @@ def caveats(reg: Registration, vers: dict[str, Counter], expires: date,
             "without the file has no row at all). Their tables are in `samples.tsv.gz` "
             "(`qc_empty_tables`); they are left out of the few-features medians and not "
             "counted as low.")
-    out += CAVEATS.get((reg.workflow_id, reg.version), [])
     out.append(f"**Not a release.** No DOI; expires on {expires}. For a permanent record cite a "
                "curatedMetagenomicData release once one covers these samples.")
     return out

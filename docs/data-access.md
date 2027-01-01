@@ -18,8 +18,25 @@ Everything is plain files over HTTPS: no accounts, no credentials. Each pipeline
 | `cmgd_nextflow-2.2.1` | pipeline 2.2.1: MetaPhlAn 4.2.2 (vJan25), Bracken, resistome, markers, QC; samples keyed by the md5 `sample_id` |
 | `cmgd_mpa4.2-2.3.0` | pipeline 2.3.0 without HUMAnN; samples keyed by readset id (`RS.…`) |
 | `cmgd_humann3.9-2.3.0` | as above, plus HUMAnN 3.9: its own MetaPhlAn pass, pathway tables, gene-family downloads |
-| `cmgd_humann4a1-2.3.0` | as above with HUMAnN 4.0.0a1 (no pathway coverage) |
-| `cmgd_humann4a2-2.4.2` | pipeline 2.4.2 with HUMAnN 4.0.0a2 (no pathway coverage), plus BAQLaVa viral profiles; not released yet |
+| `cmgd_humann4a1-2.3.0` | as above with HUMAnN 4.0.0a1 (no pathway coverage); **on hold, not released: [wrong HUMAnN tables](#known-problem-humann-4-tables)** |
+| `cmgd_humann4a2-2.4.2` | pipeline 2.4.2 with HUMAnN 4.0.0a2 (no pathway coverage), plus BAQLaVa viral profiles; **on hold, not released: [wrong HUMAnN tables](#known-problem-humann-4-tables)** |
+
+### Known problem: HUMAnN 4 tables
+
+**Don't use the HUMAnN 4 reaction or pathway tables** of `cmgd_humann4a1` 2.3.0 or
+`cmgd_humann4a2` 2.4.2, wherever you got them: a deliverable, the `cmgd-raw` files or
+`lake.cmgd.humann_pathabundance`. Levi Waldron found two errors in the pipeline:
+
+| error | wrong or affected | samples |
+|---|---|---|
+| HUMAnN read its demo gene-to-reaction mapping, not the full one ([#141](https://github.com/seandavi/curatedMetagenomicsNextflow/issues/141)) | reactions, pathways | all |
+| both mates of a pair had the same read name ([#142](https://github.com/seandavi/curatedMetagenomicsNextflow/issues/142)) | gene families and, in `cmgd_humann4a2`, `baqlava_vgb`; also reactions and pathways | paired-end |
+
+Gene families and `baqlava_vgb` of single-end samples stand, and so do the MetaPhlAn tables of
+every sample. Neither registration will be released. Pipeline 2.5.0 fixes both errors;
+corrected results will come from a rerun under a new version, which has not started. Don't
+combine the two. Progress:
+[#547](https://github.com/seandavi/nextflow_telemetry/issues/547).
 
 A dataset is published as **releases**. A release is an immutable full snapshot,
 named by its UTC build date (`2026-10-08`; a second release that day is
@@ -339,9 +356,9 @@ every column.
 | `marker_abundance` | sample × `data_type` × marker | `marker_name`, `value` |
 | `marker_presence` | sample × `data_type` × present marker | `marker_name` |
 | `qc_metrics` | sample | `reads_raw`, `reads_decontaminated`, `bases_raw`, `bases_decontaminated`, surviving fractions, `metaphlan_index`/`metaphlan_profile`, `humann_bundle`, `pipeline_version`, `git_commit` |
-| `humann_pathabundance` | sample × pathway × stratum (HUMAnN datasets) | `pathway`, `stratum` (NULL = community total), `abundance`, `humann_bundle` |
+| `humann_pathabundance` | sample × pathway × stratum (HUMAnN datasets) | `pathway`, `stratum` (NULL = community total), `abundance`, `humann_bundle`; [wrong for HUMAnN 4](#known-problem-humann-4-tables) |
 | `humann_pathcoverage` | sample × pathway × stratum (HUMAnN 3.9) | `pathway`, `stratum`, `coverage` |
-| `baqlava_vgb` | sample × viral genome bin (`cmgd_humann4a2-2.4.2`) | `vgb`, `reference_species`, `abundance` (RPK); no `data_type`: all reads only |
+| `baqlava_vgb` | sample × viral genome bin (`cmgd_humann4a2-2.4.2`) | `vgb`, `reference_species`, `abundance` (RPK); no `data_type`: all reads only; [affected in paired-end samples](#known-problem-humann-4-tables) |
 | `samples` | sample (releases from 2026-10-16 on) | `run_accessions`, `biosample`, `bioproject`, `pipeline_version`, `git_commit`, `completed_at`: the join hub to INSDC and to metadata sources |
 | `sample_metadata_cmd`, `sample_metadata_olm`, `sample_metadata_harmonized` | sample × field (when the release has metadata) | `field`, `value`, `source`, `release`, `route`, `confidence`: each value with the source and source release it came from |
 
