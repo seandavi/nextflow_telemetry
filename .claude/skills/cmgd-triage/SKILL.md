@@ -231,13 +231,17 @@ select run_name, status, claim_expires_at, submit_deadline, liveness_deadline fr
 ```
 
 **A stored deadline is more than 2 min overdue, or a nominal one is and you have no SQL.** A nominal
-deadline alone doesn't prove a missed sweep: confirm it in the sweep logs before reporting it or
-closing the run. Watch the Worker for a few minutes: `cd cf && npx wrangler tail`
+deadline alone doesn't prove a missed sweep: look for the cause in the sweep logs before reporting it
+or closing the run. Watch the Worker for a few minutes: `cd cf && npx wrangler tail`
 (needs `CLOUDFLARE_API_TOKEN`, see `cf/README.md`). Each sweep is a `* * * * *` scheduled event;
-one that finds nothing due logs nothing else. `tail` shows only new events; for earlier ones,
-search the Worker's logs in the Cloudflare dashboard.
-- An event every minute, with no exception and none of the messages below: the sweep is healthy. A
-  run that is overdue only by the nominal estimate has a later stored deadline; leave it alone.
+one that finds nothing due, or only runs whose rows are locked, logs nothing else. `tail` shows
+only new events; for earlier ones, search the Worker's logs in the Cloudflare dashboard.
+- An event every minute, with no exception and none of the messages below: the trigger is firing, but
+  that says nothing about your run. Its stored deadline may be later (look for an earlier
+  `deadline.sweep.grace`), or another transaction may hold its row, in which case every sweep skips it
+  without logging. Recheck the run after a few minutes. If it is still open and overdue and the logs
+  don't explain it, have someone with SQL access read its stored deadline before you call it healthy
+  or close it. A stored deadline that stays overdue here points to a locked row.
 - No `* * * * *` event: the Cron Trigger isn't firing. It can take about 10 min to start after
   a deploy. Otherwise check the Worker's Cron Triggers in the Cloudflare dashboard.
 - The event ends in an exception: usually the database. Check `GET /api/health/db`.
