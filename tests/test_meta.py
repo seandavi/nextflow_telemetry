@@ -98,6 +98,51 @@ def test_readset_id_golden_vectors():  # ADR-0007
     runs = ["ERR478958", "ERR478959", "ERR478960", "ERR478961",
             "ERR480454", "ERR480455", "ERR480456", "ERR480457"]
     assert store.readset_id(runs[::-1] + runs[:1]) == "RS.l29A5uBFtCKLgc-EPvUhj0hD6Q02Z7qj"
+    assert store.readset_id([" SRR1\n", "ERR2", "DRR3 "]) == "RS.uFRI93utvCk3llTO2fQPqARuz-e6Lj_-"
+
+
+@pytest.mark.parametrize("acc, runs", [
+    (None, []), ("", []), (" ; ;", []), ("Not applicable", []), ("SAMN1;SRS2", []),
+    ("SRR2;SRR1", ["SRR2", "SRR1"]),
+    ("SRR1;SRR1", ["SRR1", "SRR1"]),
+    (" SRR1 ;\tERR2\n;", ["SRR1", "ERR2"]),
+    ("SRR1;SRS2;Not applicable;srr3", ["SRR1"]),  # unlike registration, invalid tokens are dropped
+    ("SRR1,SRR2", []), ("SRR1 SRR2;SRR3", ["SRR3"]),  # only ';' delimits
+])
+def test_runs_keeps_the_valid_semicolon_tokens(acc, runs):
+    assert store._runs(acc) == runs
+
+
+def test_load_xref_predicts_the_pinned_readset_ids(tmp_path, monkeypatch):
+    """Ids pinned from the digest meta.store computed itself before #590."""
+    monkeypatch.setattr(store, "_v2_samples", lambda: [
+        {"readset_id": "RS.stored", "ncbi_accession": "SRR9", "biosample_id": "SAM9"},  # kept, never recomputed
+        {"readset_id": None, "ncbi_accession": "SRR8", "biosample_id": None}])
+    con = store.connect(Settings(_env_file=None, lake_backend="local",
+                                 storage_base_uri=f"file://{tmp_path}/lake"))
+    try:
+        con.execute(f"""INSERT INTO {store.S}.source_releases (source, release, pinned) VALUES
+            ('olm', 'R1', true), ('cmd', 'abc', true), ('cmd', 'old', false)""")
+        con.execute(f"""CREATE TABLE {store.S}.olm_runs AS SELECT * FROM (VALUES
+            ('R1', 'ERR2', 'SAM1', 'PRJ1', 'SAMEA1', 'ERS1'), ('R1', 'SRR1', 'SAM1', 'PRJ1', 'SAMEA1', 'ERS1'),
+            ('R1', 'DRR3', 'SAM1', 'PRJ1', 'SAMEA1', 'ERS1'), ('R1', 'bad', 'SAM1', 'PRJ1', 'SAMEA1', 'ERS1'),
+            ('R1', 'bad', 'SAM2', 'PRJ1', 'SAMEA2', 'ERS2'), ('R1', 'SRR7', NULL, 'PRJ1', NULL, NULL))
+            t(release, run_accession, sample_key, study_accession, sample_accession, secondary_sample_accession)""")
+        con.execute(f"""CREATE TABLE {store.S}.cmd_sample_values AS SELECT * FROM (VALUES
+            ('abc', 'SRR1;ERR2;DRR3'), ('abc', ' DRR3; SRR1 ;ERR2;SRR1;'), ('abc', 'SRR000001;SRS5'),
+            ('abc', NULL), ('abc', ''), ('abc', 'Not applicable'), ('old', 'SRR6'))
+            t(release, ncbi_accession)""")
+        mixed, single = "RS.uFRI93utvCk3llTO2fQPqARuz-e6Lj_-", "RS.29BkNp8wxCWwuhVe3luQxYtv97BwdwjF"
+        store.load_xref(con)
+        assert con.execute(f"SELECT readset_id, run_accession, biosample, origins FROM {store.S}.sample_xref "
+                           "ORDER BY ALL").fetchall() == [
+            (single, "SRR000001", None, ["cmd"]),
+            ("RS.stored", "SRR9", "SAM9", ["v2"]),
+            (mixed, "DRR3", "SAMEA1", ["cmd", "olm"]),
+            (mixed, "ERR2", "SAMEA1", ["cmd", "olm"]),
+            (mixed, "SRR1", "SAMEA1", ["cmd", "olm"])]
+    finally:
+        con.close()
 
 
 def _base_schema(con):
