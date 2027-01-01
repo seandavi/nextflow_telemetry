@@ -1,0 +1,11 @@
+# Runs nf-etl-status.service once a day (docs/etl-runbook.md), between two
+# nf-etl.timer ticks.
+[Unit]
+Description=cMD output-catalog ETL stall check, daily
+
+[Timer]
+OnCalendar=*-*-* 08:07
+Persistent=true
+
+[Install]
+WantedBy=timers.target

@@ -20,6 +20,7 @@ from __future__ import annotations
 import json
 import tempfile
 from collections.abc import Collection
+from datetime import UTC, datetime
 
 import duckdb
 from cdsci.lake import Settings, get_settings, lake_connect, ops  # type: ignore[import-untyped]
@@ -128,6 +129,18 @@ def ingested_keys(con: duckdb.DuckDBPyConnection, workflow_id: str, version: str
     return {r[0] for r in con.execute(
         f"SELECT sample_key FROM lake.{SCHEMA}.qc_metrics WHERE workflow_id = ? AND version = ?",
         [workflow_id, version]).fetchall()}
+
+
+def last_ingest(con: duckdb.DuckDBPyConnection, workflow_id: str, version: str) -> datetime | None:
+    """When a batch of samples was last written for a registration, from the ops ledger;
+    None if never. ``rerun`` records its deletes under the same target and version, but
+    with no rows; an ingest always has some (qc_metrics). ``backfill`` has its own target.
+    (The registration's watermark holds a sample's completion time, not this.)"""
+    t = con.execute(
+        f"SELECT epoch(max(finished_at)) FROM {ops.OPS}.{ops.OPS_SCHEMA}.run "
+        "WHERE source = ? AND target = ? AND version = ? AND status = 'success' AND rows_after > 0",
+        [SOURCE.name, f"lake.{SCHEMA}", f"{workflow_id}/{version}"]).fetchall()[0][0]
+    return None if t is None else datetime.fromtimestamp(t, UTC)
 
 
 def samples_without(con: duckdb.DuckDBPyConnection, workflow_id: str, version: str,

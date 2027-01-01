@@ -1,0 +1,19 @@
+# systemd *user* unit: the daily stall check (docs/etl-runbook.md, "Stall alert").
+# Triggered by nf-etl-status.timer. `nf-etl status` exits 1, and OnFailure
+# notifies, when samples have waited over 48 h with nothing ingested.
+[Unit]
+Description=cMD output-catalog ETL stall check
+After=network-online.target
+Wants=network-online.target
+OnFailure=ntfy-notify@%N.service
+
+[Service]
+Type=oneshot
+WorkingDirectory=%h/Documents/git/nextflow_telemetry
+Environment=PATH=%h/.local/bin:/usr/local/bin:/usr/bin:/bin
+Environment=CU_OPENALEX_LAKE_BACKEND=postgres
+# Same optional overrides as nf-etl.service.
+EnvironmentFile=-%h/.config/nf-etl/env
+ExecStart=%h/.local/bin/uv run --frozen nf-etl status
+TimeoutStartSec=1800
+Nice=10
