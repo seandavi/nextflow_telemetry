@@ -1,7 +1,6 @@
 import { useEffect, useState } from 'react'
 import { LayoutDashboard, BarChart2, Library, GitBranch, FlaskConical, SendHorizonal, Server, Users, Activity, LogIn, LogOut, type LucideIcon } from 'lucide-react'
 import { T } from './tokens'
-import { MOCK_HEALTH } from './lib/mock-data'
 import { AuthProvider, useAuth } from './lib/auth'
 import OverviewPage from './pages/OverviewPage'
 import MetricsPage from './pages/MetricsPage'
@@ -85,21 +84,6 @@ function UserChip() {
   )
 }
 
-function HealthDot() {
-  const h = MOCK_HEALTH
-  const ok = h.status === 'Healthy' && h.database === 'Connected'
-  return (
-    <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
-      <span aria-hidden="true" style={{
-        width: 7, height: 7, borderRadius: '50%',
-        background: ok ? T.green : T.red,
-        boxShadow: ok ? `0 0 6px ${T.green}` : `0 0 6px ${T.red}`,
-      }} />
-      <span style={{ fontSize: 11, color: T.muted }}>{ok ? 'Healthy' : 'Degraded'}</span>
-    </div>
-  )
-}
-
 const POLL_OPTIONS = [
   { label: '10s',  value: 10_000  },
   { label: '30s',  value: 30_000  },
@@ -179,7 +163,6 @@ function Sidebar({ active, onNav, pollInterval, onPollInterval }: {
         display: 'flex', flexDirection: 'column', gap: 10,
       }}>
         <UserChip />
-        <HealthDot />
         <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between' }}>
           <label htmlFor="auto-refresh" style={{ fontSize: 10, color: T.muted }}>Auto-refresh</label>
           <select

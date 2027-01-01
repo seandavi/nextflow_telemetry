@@ -1,4 +1,4 @@
-// Failure-triage (#120) and server-side paging (#118) regression checks: `npm run check`.
+// Failure-triage (#120), server-side paging (#118) and API-outage (#587) regression checks: `npm run check`.
 // Mounts the pages in happy-dom with a stubbed API and clicks through to the logs.
 import assert from 'node:assert/strict'
 import { Window } from 'happy-dom'
@@ -206,6 +206,20 @@ try {
     assert.match(text(), /50\+ tasks/)
     assert.doesNotMatch(text(), /Showing/)
   })
+
+  // --- API outage: the app shell renders and claims nothing about health ---
+  const stubbedFetch = globalThis.fetch
+  const consoleError = console.error
+  globalThis.fetch = async (url) => { requests.push({ path: url }); throw new TypeError('fetch failed') }
+  console.error = () => {} // the auth provider logs the failed request
+  await withPage('/src/App.tsx', async () => {
+    assert.ok(requests.length > 0, 'the app tried the API')
+    const shell = document.querySelector('aside').textContent
+    assert.match(shell, /Auto-refresh/, 'the sidebar renders')
+    assert.doesNotMatch(shell, /Healthy|Connected/, 'no health claim while the API is unreachable')
+  })
+  globalThis.fetch = stubbedFetch
+  console.error = consoleError
 } finally {
   await vite.close()
   await window.happyDOM.close()
