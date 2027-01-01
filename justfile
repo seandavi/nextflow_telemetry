@@ -27,6 +27,7 @@ help:
 	@echo "  just daemon        Run nf-client daemon: claim+run batches until no pending jobs."
 	@echo "  just worker-db     Postgres on :55433 (nf_telemetry, nf_cf_test) for the Worker and its tests."
 	@echo "  just v2-local      Run the Worker on miniflare against worker-db (no Cloudflare credentials)."
+	@echo "  just v2-e2e        Nextflow smoke test against a fresh v2-local: happy path and failure profiles."
 	@echo "  just pg-local      Throwaway Postgres + the Python API on :8000 for the contract suite."
 	@echo "  just contract      Run the HTTP contract suite (contract/) against a running v2-local or pg-local."
 	@echo "  just cmd-schema-pin <commit>   Re-pin the cMD data dictionary and regenerate cmd.yaml."
@@ -115,41 +116,34 @@ logs:
 
 # ── v2 (Cloudflare control plane) local loop — issues #181 / #183 ─────────────
 # nf-client runs from its own venv: the root venv's click 8.3 breaks typer 0.12.
-v2_url := "https://nf-telemetry.seandavi.workers.dev"
-nfc := "uv run --project packages/nf_client nf-client"
+# scripts/v2_smoke.py checks v2_url before it reads a credential or sends a request: loopback is
+# allowed, production never, any other host only with V2_DISPOSABLE_HOST=<host> (cf/README.md).
+v2_url := "http://127.0.0.1:8787"
+v2_smoke := "uv run python scripts/v2_smoke.py --url " + quote(v2_url)
 
-# Wipe v2 (needs ALLOW_RESET=true on the worker) and export the operator token.
+# Wipe a local v2 started with ALLOW_RESET=true. Loopback only; restarting `just v2-local` also gives a fresh database.
 v2-reset:
-	curl -sf -X POST -H "Authorization: Bearer $(gcloud secrets versions access latest --secret=cdsci-nf-telemetry-v2-api-token --project=cdsci-infra)" {{v2_url}}/api/admin/reset
-	@echo
+	{{v2_smoke}} reset
 
 # Register nf_testing + load ArtachoA_2021 and one curated study through unmodified nf-client (#183).
 v2-seed:
-	{{nfc}} register-workflow --server {{v2_url}}/api --id nf_testing --version 0.1.0 \
-	  --repo {{justfile_directory()}}/nf_testing/main.nf --revision local --max-retries 1 --description "Stub pipeline for v2 E2E"
-	{{nfc}} add-samples --server {{v2_url}}/api --tsv ArtachoA_2021_sample.tsv --collection ArtachoA_2021 --reconcile
-	{{nfc}} add-cmd --server {{v2_url}}/api --study WirbelJ_2018 --limit 25 --reconcile
+	{{v2_smoke}} seed
 
 # One sample, one run, under a nextflow profile (test | test,fail-mark | test,fail-fetch | test,stochastic).
 # Prints the resulting job counts for the `v2test` collection.
 v2-run profile srr:
-	printf 'ncbi_accession\tstudy_name\n{{srr}}\tv2test\n' > /tmp/v2-one.tsv
-	{{nfc}} add-samples --server {{v2_url}}/api --tsv /tmp/v2-one.tsv --collection v2test --reconcile
-	sed 's|^profile:.*|profile: {{profile}}|' client-local-v2.yaml > /tmp/v2-client.yaml
-	{{nfc}} daemon --config /tmp/v2-client.yaml --batch-size 1
-	curl -s {{v2_url}}/api/cohorts/v2test/summary | python3 -c 'import sys,json;print(json.load(sys.stdin)["job_status_counts"])'
+	{{v2_smoke}} run {{quote(profile)}} {{quote(srr)}}
 
-# Whole loop from an empty catalog. Timer tests (claim expiry, liveness kill) stay manual: cf/README.md.
-v2-e2e: v2-reset v2-seed
-	just v2-run test SRR9990001
-	just v2-run test,fail-mark SRR9990002
-	just v2-run test,fail-fetch SRR9990003
-	just v2-run test,stochastic SRR9990004
-	curl -s {{v2_url}}/api/admin/stats
+# Whole loop from an empty catalog (a fresh `just v2-local`). Timer tests (claim expiry, liveness kill) stay manual: cf/README.md.
+v2-e2e:
+	{{v2_smoke}} e2e
+
+# The migration export reads production. Separate from v2_url, which the test recipes write to.
+v2_export_url := "https://nf-telemetry.seandavi.workers.dev"
 
 # M6 (#376): export v2's ControlDO to R2 and copy it to dir/<export_id> (prints the path).
 v2-export dir:
-	id=$(curl -sf -X POST -H "Authorization: Bearer $(gcloud secrets versions access latest --secret=cdsci-nf-telemetry-v2-api-token --project=cdsci-infra)" {{v2_url}}/api/admin/export | python3 -c 'import sys,json;print(json.load(sys.stdin)["export_id"])'); \
+	id=$(curl -sf -X POST -H "Authorization: Bearer $(gcloud secrets versions access latest --secret=cdsci-nf-telemetry-v2-api-token --project=cdsci-infra)" {{v2_export_url}}/api/admin/export | python3 -c 'import sys,json;print(json.load(sys.stdin)["export_id"])'); \
 	  rclone copy r2:nf-telemetry/exports/$id {{dir}}/$id && echo {{dir}}/$id
 
 # M6 (#376): import an export into $SQLALCHEMY_URI (alembic head) and print the verification report.
