@@ -36,7 +36,8 @@ Access labels are inventory information, not an authorization system.
 ## Where records and bytes live
 
 - Catalog records and descriptor history: four `metadata_source*` tables in the
-  existing **Postgres catalog**, configured through `SQLALCHEMY_URI`.
+  existing **Postgres catalog**, configured through `SQLALCHEMY_URI`. In production that is
+  database `nf_telemetry` on `pg_main` (onclappc02), not the control plane's PlanetScale database.
 - Original snapshot bytes: a **private content-addressed archive** chosen with
   `--archive-dir`, stored as `sha256/<digest>` (whole input, no filtering). Production
   uses the private R2 bucket `cmgd-private`: `--archive-dir r2:cmgd-private/metadata-sources`
@@ -46,8 +47,8 @@ Access labels are inventory information, not an authorization system.
   It is **not yet connected** to this inventory. Its `source_releases` records
   loads of interpreted values; source-catalog snapshots record acquired bytes.
 
-The CLI does not create schemas or run migrations. A maintainer applies Alembic
-migrations to the intended catalog before use. No defaults point writes at
+The CLI does not create schemas or run migrations. A maintainer applies the default Alembic
+chain ([how](../deploy/onclappc02/README.md#pg_main-migrations)) to the intended catalog before use. No defaults point writes at
 production. Source commands require an explicit `SQLALCHEMY_URI`; lake settings
 and credentials are not consulted. This increment has no HTTP/UI endpoints.
 

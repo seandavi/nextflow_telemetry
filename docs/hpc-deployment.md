@@ -1,13 +1,13 @@
 # HPC deployment guide
 
-One procedure for every SLURM cluster (Alpine, Anvil, and later Bridges-2).
+One procedure for every SLURM cluster (Alpine, Anvil, Bridges-2 and FASRC).
 Paths, variables and the file inventory are in [`hpc-layout.md`](hpc-layout.md).
 
 ## Architecture
 
 ```
 ┌──────────────────────────────┐        ┌──────────────────────────┐
-│  v2 control plane            │◄───────│  login node              │
+│  Worker control plane (cf/)  │◄───────│  login node              │
 │  nf-telemetry.seandavi       │ HTTPS  │  nf-client daemon (tmux) │
 │  .workers.dev                │        │  claims batches, sbatch  │
 └──────────────────────────────┘        └──────────┬───────────────┘

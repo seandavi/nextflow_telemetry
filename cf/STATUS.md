@@ -1,13 +1,37 @@
 # STATUS — nf_telemetry v2 (Cloudflare control plane)
 
-_Card updated 2026-09-21 (previous: 2026-08-18). Update it rather than starting a
-fresh one, so `What changed` keeps working._
+_Card updated 2027-01-01 (previous: 2026-09-21, kept [below](#history-the-2026-09-21-card))._
+
+**In production.** The Worker serves every cluster (Alpine, Anvil, Bridges-2, FASRC) and the dashboard,
+with its state in PlanetScale Postgres through Hyperdrive since 2026-12-18
+([ADR-0014](../docs/adr/0014-control-plane-on-workers-hyperdrive-planetscale.md),
+[#378](https://github.com/seandavi/nextflow_telemetry/issues/378)).
+
+| | | anchor |
+|---|---|---|
+| ✓ | Control plane, submissions, historical metrics and the deadline sweep run in the Worker on Postgres | `cf/README.md` |
+| ✓ | Smoke tests can't write to production | #586 |
+| → | **Merged and migrated (staging and production), Worker not deployed:** run attribution by cluster (#579) and the circuit breaker (#582) | [`deploy/DEPLOY.md`](../deploy/DEPLOY.md#deploy-the-worker) |
+| ○ | Planned: deploy from `main` with Workers Builds | #549 |
+| ○ | Planned: move the dashboard to its own Worker (today it is a container on onclappc02) | #550 |
+| ○ | Stop the v1 Python API, then move its hostname to the Worker; remove its code | #551, #595 |
+| ○ | Remove the export route and import tools, then the frozen Durable Objects | #593, #594 |
+| ○ | Dashboard sign-in | #176 |
+
+Cleanup tracker: [#585](https://github.com/seandavi/nextflow_telemetry/issues/585).
+
+---
+
+## History: the 2026-09-21 card
+
+_Everything below describes the Durable Object version, before the Postgres cutover. Its open items are
+done or replaced; don't act on them._
 
 v2 has now been driven end to end by the real client on a real clock: loading,
 dispatch, the wrapper, every failure profile, and both timers. Nothing on a
 cluster points at it yet, and the next step is the first real batch from Alpine.
 
-## Current state
+### Current state
 
 | | | anchor |
 |---|---|---|
@@ -20,7 +44,7 @@ cluster points at it yet, and the next step is the first real batch from Alpine.
 | → | 2026-10-03: both clusters on one setup (`templates/submit_slurm.sh.j2`, `~/.nf_tel.env`) pointing at v2; token rotated; first real `cmgd_nextflow 2.2.1` batch (3 × ZellerG_2014) running on Alpine. Anvil daemon stopped during Purdue maintenance | [#178](https://github.com/seandavi/nextflow_telemetry/issues/178), `docs/hpc-layout.md` |
 | ○ | 8 analytical endpoints 501; `/curated`, OAuth not built | #175, #180, #176 |
 
-## What changed since 2026-08-18
+### What changed since 2026-08-18
 
 - Reset landed (#172) and became the dev loop.
 - Two bugs found by the local loop, both fixed: v2 rejected every wrapper event
@@ -30,14 +54,14 @@ cluster points at it yet, and the next step is the first real batch from Alpine.
 - `nf-client` must run from its own venv; root venv click 8.3 breaks typer 0.12.
 - Branch pushed; PR #182 open.
 
-## Key decisions
+### Key decisions
 
 Recorded in [ADR 0006](../docs/adr/0006-cloudflare-control-plane.md). In one
 line each: one ControlDO, DO alarms instead of Workflows and sweepers, NDJSON on
 R2 instead of Pipelines, reprocess instead of migrating jobs, `job_counts` by
 trigger, wrapper and weblog routes open.
 
-## What changed since 2026-09-21
+### What changed since 2026-09-21
 
 - **Cutover done (confirmed 2026-10-13):** clusters, `cmgd.cancerdatasci.org` and
   the fleet-health cron all use v2 (`nf-telemetry.seandavi.workers.dev`). Both
@@ -49,10 +73,10 @@ trigger, wrapper and weblog routes open.
 - Remaining under #193: v1 retirement and Phases 1–3 (#195–#197). The sections
   below are the 2026-09-21 card and are historical.
 
-## Your attention
+### Your attention
 
 0. **Production hardening deployed** (Phase 0 of #194): `POST /admin/reset` is
-   now 403 in production (use `wrangler deploy --var ALLOW_RESET:true` on a
+   now 403 in production (use `wrangler deploy --env staging --var ALLOW_RESET:true` on a
    staging deploy for the dev loop); CORS pinned to the dashboard and
    `localhost:5173`; `POST /task-logs` rejects missing/`"null"` `run_name` and
    strips NUL bytes. `just v2-reset` is loopback only (#586).
@@ -62,7 +86,7 @@ trigger, wrapper and weblog routes open.
    register `cmgd_nextflow 2.2.1` and one study.
 3. **Decide #175 / #176 / #180.** None blocks #178; all block the dashboard.
 
-## Important references
+### Important references
 
 - [#170](https://github.com/seandavi/nextflow_telemetry/issues/170) — the map
 - `cf/README.md` — deviations, dev loop, endpoint status, cost shape
