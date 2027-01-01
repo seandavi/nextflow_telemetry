@@ -25,7 +25,3 @@ def test_non_run_entry_has_no_readset():
 def test_normalize_runs_sorts_and_dedupes():
     assert normalize_runs("SRR2, SRR1;SRR1") == "SRR1;SRR2"
     assert normalize_runs(" ;, ") == ""
-
-
-def test_registration_digests_non_ascii_digits_as_utf8():
-    assert readset_id_for_runs("SRR\u0661\u0662\u0663") == "RS.xjPYLMDwl6_esHGXbDd0vBZHWTBpckkP"

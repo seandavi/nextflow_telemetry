@@ -21,23 +21,20 @@ def sha512t24u(data: bytes) -> str:
     return base64.urlsafe_b64encode(hashlib.sha512(data).digest()[:24]).decode("ascii")
 
 
-def canonical_json(obj: Any, *, escape_non_ascii: bool = False) -> bytes:
-    """RFC 8785 canonical JSON for strings, integers, lists and dicts (no floats), as UTF-8.
-    ``escape_non_ascii`` writes ``\\uXXXX`` instead, which is not RFC 8785."""
-    return json.dumps(obj, separators=(",", ":"), ensure_ascii=escape_non_ascii, allow_nan=False, sort_keys=True).encode("utf-8")
+def canonical_json(obj: Any) -> bytes:
+    """RFC 8785 canonical JSON for strings, integers, lists and dicts (no floats), as UTF-8."""
+    return json.dumps(obj, separators=(",", ":"), ensure_ascii=False, allow_nan=False, sort_keys=True).encode("utf-8")
 
 
-def readset_id(units: Iterable[str], *, escape_non_ascii: bool = False) -> str:
-    """``RS.`` + seqcol digest of the deduplicated, code-point-sorted unit set.
-    ``escape_non_ascii`` only keeps the ids meta.store has always derived (``\\d`` in
-    ``UNIT`` matches any Unicode digit); ASCII units digest the same either way."""
+def readset_id(units: Iterable[str]) -> str:
+    """``RS.`` + seqcol digest of the deduplicated, code-point-sorted unit set."""
     u = sorted(set(units))
     if not u:
         raise ValueError("readset has no units")
     for x in u:
         if not UNIT.match(x):
             raise ValueError(f"invalid readset unit: {x!r}")
-    level1 = {"units": sha512t24u(canonical_json(u, escape_non_ascii=escape_non_ascii))}
+    level1 = {"units": sha512t24u(canonical_json(u))}
     return "RS." + sha512t24u(canonical_json(level1))
 
 

@@ -387,9 +387,8 @@ def load_cmd(con: duckdb.DuckDBPyConnection, ref: str = "master", *, pin: bool =
 
 
 def readset_id(runs: Iterable[str]) -> str:
-    """ADR-0007 readset id over INSDC run accessions, which may carry outer whitespace.
-    Non-ASCII digits are escaped, unlike registration, so existing sample_xref keys survive a rebuild."""
-    return readset.readset_id(("insdc.sra:" + r.strip() for r in runs), escape_non_ascii=True)
+    """ADR-0007 readset id over INSDC run accessions, which may carry outer whitespace."""
+    return readset.readset_id("insdc.sra:" + r.strip() for r in runs)
 
 
 def _runs(acc: str | None) -> list[str]:

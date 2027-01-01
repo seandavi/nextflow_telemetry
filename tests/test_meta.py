@@ -145,25 +145,6 @@ def test_load_xref_predicts_the_pinned_readset_ids(tmp_path, monkeypatch):
         con.close()
 
 
-def test_load_xref_keeps_the_existing_key_of_a_non_ascii_accession(tmp_path, monkeypatch):
-    """``\\d`` accepts any Unicode digit; a rebuild must not prune the key derived before #590."""
-    legacy, run = "RS.A1dPLthzjVDJ1M6BXZgvQHY9SZKTEPYf", "SRR\u0661\u0662\u0663"
-    monkeypatch.setattr(store, "_v2_samples", lambda: [])
-    con = store.connect(Settings(_env_file=None, lake_backend="local",
-                                 storage_base_uri=f"file://{tmp_path}/lake"))
-    try:
-        con.execute(f"INSERT INTO {store.S}.source_releases (source, release, pinned) VALUES ('cmd', 'abc', true)")
-        con.execute(f"""CREATE TABLE {store.S}.olm_runs (release VARCHAR, run_accession VARCHAR, sample_key VARCHAR,
-            study_accession VARCHAR, sample_accession VARCHAR, secondary_sample_accession VARCHAR)""")
-        con.execute(f"CREATE TABLE {store.S}.cmd_sample_values AS SELECT 'abc' AS release, '{run}' AS ncbi_accession")
-        con.execute(f"""CREATE TABLE {store.S}.sample_xref AS SELECT '{legacy}' AS readset_id, '{run}' AS run_accession,
-            NULL::VARCHAR AS biosample, NULL::VARCHAR AS sra_sample, NULL::VARCHAR AS bioproject, ['cmd'] AS origins""")
-        store.load_xref(con)
-        assert con.execute(f"SELECT readset_id, run_accession FROM {store.S}.sample_xref").fetchall() == [(legacy, run)]
-    finally:
-        con.close()
-
-
 def _base_schema(con):
     con.execute("CREATE SCHEMA m")
     con.execute("""CREATE TABLE m.source_releases AS SELECT * FROM (VALUES
