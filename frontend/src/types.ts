@@ -1,9 +1,3 @@
-export interface HealthResponse {
-  message: string
-  status: string
-  database: string
-}
-
 export interface SampleResponse {
   id: number
   sample_id: string
@@ -267,10 +261,6 @@ export interface DispatchBatchResponse {
   revision: string
   profile: string
   jobs: DispatchedJob[]
-}
-
-export interface JobTotals extends JobStats {
-  sparkline: number[]
 }
 
 export interface SampleRegisterRequest {

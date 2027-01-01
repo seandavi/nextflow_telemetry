@@ -1,5 +1,4 @@
 import type {
-  HealthResponse,
   WorkflowResponse,
   WorkflowRegisterRequest,
   WorkflowJobSummary,
@@ -99,8 +98,6 @@ const post = <T>(path: string, body?: unknown) => req<T>('POST', path, body)
 const patch = <T>(path: string, body?: unknown) => req<T>('PATCH', path, body)
 
 export const api = {
-  health: () => get<HealthResponse>('/health'),
-
   workflows: {
     list:       ()                           => get<WorkflowResponse[]>('/workflows'),
     create:     (body: WorkflowRegisterRequest) => post<WorkflowResponse>('/workflows', body),

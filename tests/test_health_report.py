@@ -153,3 +153,43 @@ def test_failures_are_counted_by_cluster_with_blank_as_unknown(monkeypatch):
     mod.runs_section(r, argparse.Namespace(api="", daemon_stale_min=15, run_max_hours=18))
     assert "  failed or expired, by cluster (newest 7 runs): alpine 1/2, anvil 1/2, unknown 2/3" in r.lines
     assert r.verdict() == "GREEN"
+
+
+def _breakers(monkeypatch, *rows):
+    base = {"failed_launches": 0, "wait_seconds": None, "opened_at": None, "probe_at": None,
+            "probe_run": None, "reason": None}
+    monkeypatch.setattr(mod, "get", lambda api, path: [{**base, **b} for b in rows])
+    r = mod.Report()
+    mod.breakers_section(r, argparse.Namespace(api=""))
+    return r
+
+
+def test_open_breakers_are_flagged_with_what_happens_next(monkeypatch):
+    since = {"opened_at": "T0", "reason": "run r1: wrapper exited 1"}
+    r = _breakers(monkeypatch,
+                  {"cluster": "alpine", "state": "open", "failed_launches": 2, "probe_at": "T1", **since},
+                  {"cluster": "anvil", "state": "open", "probe_at": "T1", "probe_run": "r9", **since},
+                  {"cluster": "fasrc", "state": "held", "opened_at": "T0", "reason": "maintenance"})
+    assert r.attention == [
+        "alpine gets no work, its circuit breaker is open (run r1: wrapper exited 1); next probe at T1",
+        "anvil gets no work, its circuit breaker is open (run r1: wrapper exited 1); probe r9 is in flight",
+        "fasrc gets no work, its circuit breaker is held (maintenance); "
+        "an admin must close it: POST /api/admin/breakers/fasrc/close",
+    ]
+
+
+def test_a_closed_breaker_is_not_flagged_but_shows_when_it_last_opened(monkeypatch):
+    r = _breakers(monkeypatch, {"cluster": "alpine", "state": "closed", "opened_at": "T0", "reason": "why"},
+                  {"cluster": "anvil", "state": "closed"})
+    assert r.verdict() == "GREEN"
+    assert "  alpine    closed, 0 failed launch(es) in a row; last opened T0 (why)" in r.lines
+    assert "  anvil     closed, 0 failed launch(es) in a row" in r.lines
+
+
+def test_a_worker_without_breakers_is_not_an_error(monkeypatch):
+    def missing(api, path):
+        raise mod.urllib.error.HTTPError(path, 404, "Not Found", None, None)
+    monkeypatch.setattr(mod, "get", missing)
+    r = mod.Report()
+    mod.breakers_section(r, argparse.Namespace(api=""))
+    assert r.verdict() == "GREEN"
