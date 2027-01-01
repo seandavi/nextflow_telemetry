@@ -36,6 +36,19 @@ describe("openapi", () => {
     expect(missing).toEqual([]);
   });
 
+  it("declares the run event's multipart form, with the SLURM fields the store reads", async () => {
+    const doc = (await (await SELF.fetch("https://x/openapi.json")).json()) as any;
+    const form = doc.paths["/runs/{run_name}/event"].post.requestBody.content["multipart/form-data"].schema;
+    const { properties, required } = form.$ref ? doc.components.schemas[form.$ref.split("/").pop()] : form;
+    expect(Object.keys(properties)).toEqual(["event", "nextflow_log", "wrapper_output_log"]);
+    expect(required).toEqual(["event"]);
+    expect(properties.nextflow_log).toMatchObject({ type: "string", format: "binary" });
+    expect(properties.event).toMatchObject({ type: "string", contentMediaType: "application/json" });
+    const slurm = properties.event.contentSchema.oneOf.find((v: any) => v.properties.type.const === "slurm_state");
+    expect(Object.keys(slurm.properties)).toEqual(["type", "utc_time", "state", "reason"]);
+    expect(slurm.required).toEqual(["type", "state"]);
+  });
+
   it("flags the no-op sweeper routes as deprecated", async () => {
     const doc = (await (await SELF.fetch("https://x/openapi.json")).json()) as any;
     for (const p of DEPRECATED) expect(doc.paths[p].post.deprecated, p).toBe(true);

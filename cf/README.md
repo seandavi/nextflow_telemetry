@@ -221,7 +221,7 @@ no-op on an already-closed run.
 | Route | Status |
 |---|---|
 | `/dispatch/batch`, `/dispatch/submitted` | full |
-| `/telemetry`, `/api/runs/{run}/event`, `/runs`, `/runs/{run}` | full |
+| `/telemetry`, `/api/runs/{run}/event`, `/runs`, `/runs/{run}` | full; a `slurm_state` run event takes `state` and an optional `reason`, and without a non-blank `state` is a 422 (the Python server accepts it) |
 | `/samples*` (including `POST /samples/bulk`: NDJSON, ≤ 16 MiB and 100,000 rows, one transaction), `/workflows*`, `/daemons*`, `/task-logs*`, `/cohorts`, `/cohorts/leaderboard`, `/cohorts/{id}/summary` | full |
 | `/submissions`, `/submissions/{id}` | full (ENA lookup in the Worker, one transaction, no write-through; #445) |
 | `/admin/{reconcile-jobs,reset-running,close-run,dead-letter,requeue-dead-letter,job-priority,dispatchability,stats}` | full; `dead-letter` is a GET with `workflow_pk`, `collection` and `resolved` filters, and `requeue-dead-letter` takes optional `workflow_pk`, `collection` and `job_ids` (no body requeues everything; an unknown key is a 422) |
