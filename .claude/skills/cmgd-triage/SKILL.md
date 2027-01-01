@@ -145,13 +145,19 @@ was killed, not a task.
   client yaml (`submission.defaults.mem`) and resubmit.
 
 ### `queued` (claimed or submitted, no heartbeat yet)
-The driver job is waiting in the scheduler queue (`squeue -j <jobid>` says PENDING).
-That is queue wait, not a bug, for up to 7 days.
+Read the run's `status`; the two cases differ:
+- `claimed`: the daemon hasn't confirmed a submission, so this is not queue wait. The sweep
+  returns the jobs to `pending` 5 min after `claimed_at`. If the run is still `claimed` well after
+  that, check the sweep (**Deadlines and the sweep** below).
+- `submitted`: look up its `executor_job_id` on the cluster with `squeue -j <executor_job_id>`.
+  PENDING is queue wait, not a bug, for up to 7 days. RUNNING for more than a few minutes means
+  the wrapper's heartbeats aren't arriving. If the job is gone, find out why with `sacct -j`; the run
+  stays open until the 7-day deadline unless someone closes it (`close-run` below).
 
 ### `stalled` (non-terminal, last signal > 15 min old)
 The sweep fails a run 10 min after its last heartbeat, so a run shouldn't get this far.
-- `last_heartbeat_at` is set: the deadline passed and nothing closed the run. Check the
-  sweep (**Deadlines and the sweep** below).
+- `last_heartbeat_at` is set: either the sweep missed the run, or it moved the deadline out after
+  an outage. Tell which before acting (**Deadlines and the sweep** below).
 - `last_heartbeat_at` is null: Nextflow started but the wrapper never sent a heartbeat.
   Only the 7-day submit deadline applies. Check `squeue -j <jobid>` and the wrapper's
   captured stdout (`wrapper_output_log`).
@@ -203,7 +209,9 @@ do nothing and answer 200 with zeros, which looks like "nothing was stale".
 The windows are `CLAIM_TTL_MINUTES`, `SUBMIT_BACKSTOP_HOURS` and `LIVENESS_MINUTES` in
 `cf/wrangler.jsonc`. A closed run's `slurm_reason` says which deadline closed it.
 
-**Inspect (read-only).** The API doesn't return the deadlines; work them out from the timestamps:
+**Inspect (read-only).** The API doesn't return the stored deadlines. Timestamps plus the windows
+above give only a nominal estimate: after an outage the sweep moves the stored deadlines later
+(`deadline.sweep.grace` below) and the timestamps don't show it.
 
 ```bash
 for s in claimed submitted running; do
@@ -214,7 +222,7 @@ for r in json.load(sys.stdin)["runs"]:
 done; date -u +now=%FT%TZ
 ```
 
-With SQL access to the Worker's Postgres, read them directly:
+With SQL access to the Worker's Postgres, read the stored deadlines:
 
 ```sql
 select now() - last_swept_at as since_last_sweep from deadline_sweep;  -- healthy: about a minute or less
@@ -222,16 +230,22 @@ select run_name, status, claim_expires_at, submit_deadline, liveness_deadline fr
  where least(claim_expires_at, submit_deadline, liveness_deadline) < now() - interval '2 minutes';  -- healthy: no rows
 ```
 
-**A run is more than 2 min overdue.** Watch the Worker for a few minutes: `cd cf && npx wrangler tail`
+**A stored deadline is more than 2 min overdue, or a nominal one is and you have no SQL.** A nominal
+deadline alone doesn't prove a missed sweep: confirm it in the sweep logs before reporting it or
+closing the run. Watch the Worker for a few minutes: `cd cf && npx wrangler tail`
 (needs `CLOUDFLARE_API_TOKEN`, see `cf/README.md`). Each sweep is a `* * * * *` scheduled event;
-one that finds nothing due logs nothing else.
+one that finds nothing due logs nothing else. `tail` shows only new events; for earlier ones,
+search the Worker's logs in the Cloudflare dashboard.
+- An event every minute, with no exception and none of the messages below: the sweep is healthy. A
+  run that is overdue only by the nominal estimate has a later stored deadline; leave it alone.
 - No `* * * * *` event: the Cron Trigger isn't firing. It can take about 10 min to start after
   a deploy. Otherwise check the Worker's Cron Triggers in the Cloudflare dashboard.
 - The event ends in an exception: usually the database. Check `GET /api/health/db`.
 - `deadline.sweep.transition_failed <run>`: closing that run fails; the others still go through.
 - `deadline.sweep` with `"skipped":true` every minute: another transaction holds the `deadline_sweep` row.
 - `deadline.sweep.grace`: sweeps had stopped for over 10 min, so the first one back moved every
-  deadline out by the gap. Those runs close later than the table says; that is intended.
+  deadline out by the gap. Those runs close later than the table says; that is intended. It is
+  logged once, when sweeps resume, so look for it in the earlier logs.
 
 Report a missing sweep; redeploying the Worker is the owner's call. To free one run
 meanwhile, use `close-run` below.
