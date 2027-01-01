@@ -163,6 +163,35 @@ def test_views_unpivot_harmonize_and_compare():
             "age_years", "sex", "country", "bmi", "antibiotics_current_use", "health_condition"}
 
 
+@pytest.mark.parametrize(("age", "unit", "age_years", "want"), [
+    ("23", "Year", "23", ("23.0", "age")),
+    ("378", "Day", "1.03561643835616", ("1.03", "age")),  # converted age wins
+    (None, None, "23", ("23.0", "age_years")),
+    ("Not applicable", "Day", "23", ("23.0", "age_years")),  # age's unit is not age_years' unit
+    ("NaN", None, "23", ("23.0", "age_years")),
+    ("23", None, "Not applicable", ("23.0", "age")),
+    (None, None, "Not applicable", (None, "age_years")),  # LassalleF_2017
+    ("Not applicable", None, "unclear", (None, "age")),
+])
+def test_cmd_record_has_one_age(age, unit, age_years, want):  # #288
+    with duckdb.connect() as con:
+        _base_schema(con)
+        con.execute("DELETE FROM m.cmd_sample_values WHERE field = 'age'")
+        raw = [(f, v, u) for f, v, u in (("age", age, unit), ("age_years", age_years, None)) if v]
+        con.executemany("INSERT INTO m.cmd_sample_values VALUES "
+                        "('cmd', 'abc', 'X_2020', 's1', 'SRR1;SRR2', 'c', ?, ?, NULL, ?)", raw)
+        for name, sql in store.views_sql("m").items():
+            con.execute(f"CREATE VIEW m.{name} AS {sql}")
+        assert con.execute("SELECT value, source_field FROM m.sample_values WHERE source = 'cmd' "
+                           "AND field IN ('age', 'age_years')").fetchall() == [want]
+        assert con.execute("SELECT value FROM m.sample_harmonized WHERE field = 'age_years'"
+                           ).fetchall() == ([(want[0],)] if want[0] else [])
+        n_both, n_olm_only = con.execute(
+            "SELECT n_both, n_olm_only FROM m.compare_cmd_olm "
+            "WHERE field = 'age_years' AND olm_rows = 'all'").fetchall()[0]
+        assert (n_both, n_olm_only) == ((1, 0) if want[0] else (0, 1))
+
+
 @pytest.mark.parametrize("candidates", list(permutations([
     ("age", "53"), ("age", "54"), ("age_years", "53"),
 ])))
@@ -170,7 +199,6 @@ def test_harmonized_ties_do_not_depend_on_input_order(candidates):
     with duckdb.connect() as con:
         _base_schema(con)
         con.execute("DELETE FROM m.cmd_sample_values WHERE field = 'age'")
-        con.execute("INSERT INTO m.field_map VALUES ('cmd', 'age_years', 'age_years', NULL)")
         for field, value in candidates:
             con.execute("INSERT INTO m.cmd_sample_values VALUES "
                         "('cmd', 'abc', 'X_2020', 's1', 'SRR1;SRR2', 'c', ?, ?, NULL, 'Year')",

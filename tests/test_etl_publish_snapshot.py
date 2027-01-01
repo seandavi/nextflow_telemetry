@@ -100,6 +100,25 @@ def test_lake_changes_during_a_build_do_not_reach_the_release(con, tmp_path, mon
     assert build(con, tmp_path / "pinned", snapshot=sid)[2] == want
 
 
+@pytest.mark.parametrize("build", [_publish, _bucketed])
+@pytest.mark.parametrize(("age", "age_years", "want"), [
+    ("30", "30", "30.0"), (None, "23", "23.0"), (None, "Not applicable", None)])
+def test_a_release_has_one_normalized_cmd_age(con, tmp_path, build, age, age_years, want):  # #288
+    con.execute(f"DELETE FROM {M}.cmd_sample_values WHERE field = 'age'")
+    for field, value in (("age", age), ("age_years", age_years)):
+        if value:
+            con.execute(f"INSERT INTO {M}.cmd_sample_values VALUES ('cmd', 'abc', 'ZellerG_2014', 's1', "
+                        "'SRR1;SRR2', 'c', ?, ?, NULL, NULL)", [field, value])
+    _, rdir, _ = build(con, tmp_path / "store")
+
+    def rows(table, where):
+        return con.sql(f"SELECT value FROM read_parquet('{rdir}/tables/{table}/data/**/*.parquet') "
+                       f"WHERE {where}").fetchall()
+
+    assert rows("sample_metadata_cmd", "field IN ('age', 'age_years')") == [(want,)]
+    assert rows("sample_metadata_harmonized", "field = 'age_years'") == ([(want,)] if want else [])
+
+
 def test_metadata_views_read_their_tables_at_the_snapshot(con):
     """``AT`` on a view must reach every table under it, through nested views too."""
     sid = con.sql("SELECT max(snapshot_id) FROM lake.snapshots()").fetchall()[0][0]
