@@ -14,7 +14,7 @@ cluster points at it yet, and the next step is the first real batch from Alpine.
 | ✓ | Worker deployed; 16 tests green; `authExempt` and `resetAllowed` unit-tested | `cf/test/lifecycle.test.ts` |
 | ✓ | Loaded through unmodified `nf-client add-samples` / `add-cmd`; idempotent; cohorts appear | [#183](https://github.com/seandavi/nextflow_telemetry/issues/183) closed |
 | ✓ | Local e2e: 94-run happy path, wrapper by hand, `fail-mark` / `fail-fetch` / `stochastic`, claim expiry at +5:00, liveness at +10:00 | [#181](https://github.com/seandavi/nextflow_telemetry/issues/181) closed |
-| ✓ | `just v2-e2e` reproduces the loop from an empty catalog | `justfile`, `cf/README.md` |
+| ✓ | `just v2-e2e` reproduces the loop on a fresh `just v2-local`; it refuses production (#586) | `justfile`, `cf/README.md` |
 | ✓ | ADR written; sequence + state diagrams | `docs/adr/0006`, `cf/docs/diagrams.md` |
 | ✓ | Both clusters: `~/.nf_tel.env` path standard, `main` checkout, housekeeping done | `docs/hpc-layout.md` |
 | → | 2026-10-03: both clusters on one setup (`templates/submit_slurm.sh.j2`, `~/.nf_tel.env`) pointing at v2; token rotated; first real `cmgd_nextflow 2.2.1` batch (3 × ZellerG_2014) running on Alpine. Anvil daemon stopped during Purdue maintenance | [#178](https://github.com/seandavi/nextflow_telemetry/issues/178), `docs/hpc-layout.md` |
@@ -55,11 +55,11 @@ trigger, wrapper and weblog routes open.
    now 403 in production (use `wrangler deploy --var ALLOW_RESET:true` on a
    staging deploy for the dev loop); CORS pinned to the dashboard and
    `localhost:5173`; `POST /task-logs` rejects missing/`"null"` `run_name` and
-   strips NUL bytes. `just v2-reset` no longer works against production.
+   strips NUL bytes. `just v2-reset` is loopback only (#586).
 1. **Rotate the v2 operator token** (GSM + `wrangler secret put API_TOKEN`).
 2. **Take #178.** Prerequisites are listed on the issue: reinstall nf-client on
    the login node from `$NF_TEL_REPO`, add `token:` to the cluster yaml,
-   `just v2-reset`, register `cmgd_nextflow 2.2.1` and one study.
+   register `cmgd_nextflow 2.2.1` and one study.
 3. **Decide #175 / #176 / #180.** None blocks #178; all block the dashboard.
 
 ## Important references

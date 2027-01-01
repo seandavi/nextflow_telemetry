@@ -102,7 +102,7 @@ B=https://nf-telemetry-staging.seandavi.workers.dev
 export NF_OPERATOR_TOKEN=$(gcloud secrets versions access latest --secret=cdsci-nf-telemetry-staging-api-token --project=cdsci-infra)
 
 curl -s -X POST -H "Authorization: Bearer $NF_OPERATOR_TOKEN" $B/api/admin/reset   # wipe everything
-just v2_url=$B v2-seed                                                             # light corpus
+V2_DISPOSABLE_HOST=nf-telemetry-staging.seandavi.workers.dev just v2_url=$B v2-seed   # light corpus
 ```
 
 Don't seed staging with `scripts/migrate_from_v1.py`: its `BASE` and token are production's.
@@ -126,9 +126,17 @@ The recommended way to seed a corpus is the same command an operator uses, not
 the migration script:
 
 ```bash
-just v2-e2e                       # reset → seed via nf-client → happy path + 3 failure shapes
+just v2-local                     # terminal A: the Worker on a new, empty database
+just v2-e2e                       # terminal B: seed via nf-client → happy path + 3 failure shapes, checked
 just v2-run test,fail-mark SRR…   # one sample, one run, one profile
 ```
+
+These recipes run `scripts/v2_smoke.py` and need `nextflow` and Java, but no client YAML or
+secret: the script writes a temporary YAML with every URL on `v2_url` (default
+`http://127.0.0.1:8787`) and uses `v2-local`'s fixed token. `v2-e2e` wants an empty catalog; restart
+`just v2-local` to get one. The script refuses production always, and any other non-loopback host
+unless `V2_DISPOSABLE_HOST` names it (then it uses `NF_OPERATOR_TOKEN`). `just v2-reset` is
+loopback only and needs a Worker started with `--var ALLOW_RESET:true`, which `v2-local` doesn't set.
 
 `v2-seed` loads `ArtachoA_2021_sample.tsv` and one curatedMetagenomicData study
 through unmodified `nf-client add-samples` / `add-cmd`, which is the #183
@@ -161,7 +169,7 @@ Things the loop found, so you do not find them again:
   `POST /runs/{run}/event`. v2 exempts that route (`authExempt` in `index.ts`).
   The daemon does need `token:` in its client yaml when `API_TOKEN` is set.
 - `add-samples --reconcile` and `daemon` with `continuous: false` drain every
-  pending job, so a one-run test needs exactly one pending job.
+  pending job, so a one-run test (`just v2-run`) needs exactly one pending job.
 
 ## How this differs from the v2 spec, and why
 
