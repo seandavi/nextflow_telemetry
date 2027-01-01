@@ -125,7 +125,7 @@ api.post("/telemetry", describeRoute({ summary: "Nextflow weblog event (unauthen
 // run lifecycle events (wrapper / pipeline hooks / daemon)
 // ====================================================================
 
-api.post("/runs/:run_name/event", describeRoute({ summary: "Run-lifecycle event from the SLURM wrapper (multipart; unauthenticated)", tags: ["runs"], responses: { "201": { description: "OK", content: { "application/json": { schema: resolver(S.RunEventAccepted) } } } } }), async (c) => {
+api.post("/runs/:run_name/event", describeRoute({ summary: "Run-lifecycle event from the SLURM wrapper (multipart; unauthenticated)", tags: ["runs"], requestBody: { required: true, content: { "multipart/form-data": { schema: resolver(S.RunEventForm) } } }, responses: { "201": { description: "OK", content: { "application/json": { schema: resolver(S.RunEventAccepted) } } }, "404": { description: "Log attachments for an unknown run" }, "413": { description: "A log attachment is too large" }, "422": { description: "Malformed form or event" } } }), async (c) => {
   const runName = c.req.param("run_name");
   const form = await c.req.formData().catch(() => null);
   if (!form) return c.json({ detail: "expected multipart form data" }, 422);
@@ -137,6 +137,9 @@ api.post("/runs/:run_name/event", describeRoute({ summary: "Run-lifecycle event 
     return c.json({ detail: `event field is not valid JSON: ${e}` }, 422);
   }
   if (!ev?.type) return c.json({ detail: "event.type is required" }, 422);
+  if (ev.type === "slurm_state" && !S.SlurmStateEvent.safeParse(ev).success) {
+    return c.json({ detail: "a slurm_state event needs state (non-blank string); reason is a string or null" }, 422);
+  }
 
   const nextflowLog: unknown = form.get("nextflow_log");
   const wrapperLog: unknown = form.get("wrapper_output_log");

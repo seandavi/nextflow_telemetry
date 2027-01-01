@@ -142,6 +142,77 @@ describe("run payloads and ordering", () => {
   });
 });
 
+describe("slurm_state run events", () => {
+  let name: string;
+  const detail = async () => (await (await get(`/api/runs/${name}`)).json()) as any;
+  const slurm = async () => {
+    const d = await detail();
+    return [d.last_known_slurm_state, d.slurm_reason];
+  };
+  const logs = () => ({ nextflow_log: new File(["nf log"], "nextflow.log"), wrapper_output_log: new File(["out"], "wrapper_output.log") });
+  beforeEach(async () => {
+    name = (await freshRun()).run_name;
+  });
+
+  it("returns the posted state and reason from GET, and a repeat changes nothing", async () => {
+    for (let i = 0; i < 2; i++) {
+      const res = await runEvent(name, { type: "slurm_state", state: "PENDING", reason: "Priority" });
+      expect(res.status).toBe(201);
+      expect(((await res.json()) as any).type).toBe("slurm_state");
+      expect(await slurm()).toEqual(["PENDING", "Priority"]);
+    }
+  });
+
+  it("takes an event without a reason, or with a null one, as no reason", async () => {
+    for (const ev of [{ state: "RUNNING" }, { state: "RUNNING", reason: null }]) {
+      await runEvent(name, { type: "slurm_state", state: "PENDING", reason: "Priority" });
+      expect((await runEvent(name, { type: "slurm_state", ...ev })).status).toBe(201);
+      expect(await slurm()).toEqual(["RUNNING", null]);
+    }
+  });
+
+  it("refuses a malformed event with 422 and keeps the stored values", async () => {
+    await runEvent(name, { type: "slurm_state", state: "PENDING", reason: "Priority" });
+    const bad = [
+      {}, { reason: "Resources" }, { state: null }, { state: "" }, { state: " " }, { state: "\0" }, { state: 4 },
+      { state: "RUNNING", reason: ["x"] }, { slurm_state: "RUNNING", slurm_reason: "None" },
+    ];
+    for (const ev of bad) {
+      const res = await runEvent(name, { type: "slurm_state", ...ev });
+      expect(res.status, JSON.stringify(ev)).toBe(422);
+      expect(typeof ((await res.json()) as any).detail).toBe("string");
+    }
+    expect(await slurm()).toEqual(["PENDING", "Priority"]);
+  });
+
+  it("refuses log attachments and stores none of it", async () => {
+    await runEvent(name, { type: "slurm_state", state: "PENDING", reason: "Priority" });
+    expect((await runEvent(name, { type: "slurm_state", state: "RUNNING" }, logs())).status).toBe(422);
+    expect(await detail()).toMatchObject({
+      last_known_slurm_state: "PENDING", slurm_reason: "Priority", nextflow_log_available: false, wrapper_output_log_available: false,
+    });
+  });
+
+  it("keeps the state through a wrapper_exited with logs and its retries", async () => {
+    await runEvent(name, { type: "slurm_state", state: "RUNNING" });
+    const bodies: any[] = [];
+    for (const files of [logs(), logs(), {}]) {
+      const res = await runEvent(name, { type: "wrapper_exited", exit_code: 1 }, files);
+      expect(res.status).toBe(201);
+      bodies.push(await res.json());
+    }
+    expect(bodies.map((b) => [b.nextflow_log_uploaded, b.wrapper_output_log_uploaded])).toEqual([[true, true], [true, true], [false, false]]);
+    expect(await detail()).toMatchObject({
+      status: "failed", last_known_slurm_state: "RUNNING", slurm_reason: "wrapper exited 1",
+      nextflow_log_available: true, wrapper_output_log_available: true,
+    });
+  });
+
+  it("still accepts the pipeline's hook events, which it does not know", async () => {
+    for (const type of ["workflow_oncomplete", "workflow_onerror"]) expect((await runEvent(name, { type })).status).toBe(201);
+  });
+});
+
 describe("GET /metrics/processes/running", () => {
   it("counts started-not-completed as running and submitted-only as queued, for running runs only", async () => {
     const { run_name: a } = await freshRun(2);
