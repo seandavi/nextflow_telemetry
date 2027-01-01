@@ -26,7 +26,10 @@ weblog cannot send auth headers.
 
 ## Endpoint map
 
-Path = base + `/api` + router-prefix + route.
+Path = base + `/api` + router-prefix + route. A route of `/` means the bare prefix
+(`/api/runs`): the Worker answers 404 to a trailing slash, except on `/api/daemons/`.
+Every POST, PATCH and DELETE below needs `Authorization: Bearer $NF_OPERATOR_TOKEN`, except
+`/runs/{run_name}/event` (`cmgd-triage` → Recovery actions shows how to get the token).
 
 ### workflows (`/api/workflows`)
 - `POST /` — register/update a workflow (keyed on `workflow_id`+`version`)
@@ -40,11 +43,14 @@ Path = base + `/api` + router-prefix + route.
 - `POST /reconcile-jobs` — create pending jobs = samples × active workflows; returns `{"jobs_created":N}`
 - `GET  /dispatchability` — which workflows have pending jobs but no daemon to claim them
 - `GET  /stats` — global counts
-- `POST /requeue-dead-letter` — move DLQ jobs back to pending
-- `POST /reset-running` — force running→pending (recovery)
+- `POST /requeue-dead-letter` — move DLQ jobs back to pending; optional body filters
+  `workflow_pk`, `collection`, `job_ids` (no body = all of them)
+- `POST /reset-running?workflow_pk=N` — force that workflow's running and failed jobs to
+  pending, even under live runs (last resort)
 - `POST /job-priority` — set the claim priority of a collection's pending jobs
-- `POST /expire-stale-runs?older_than_hours=2.0` — close zombie runs, sweep their jobs
-- `POST /close-run` — close a single run by name
+- `POST /close-run` — close one run, body `{"run_name":"…"}`; its unfinished jobs are
+  retried or dead-lettered. Overdue runs are closed by a Cron Trigger every minute: see
+  `cmgd-triage` → Deadlines and the sweep
 - `GET  /breakers` — circuit breaker per cluster: `closed`, `open` (failed launches; probed) or `held` (by an admin)
 - `POST /breakers/{cluster}/open` — stop a cluster's claims until it is closed; optional `{"reason":"…"}`
 - `POST /breakers/{cluster}/close` — let it claim again now
@@ -67,7 +73,12 @@ Path = base + `/api` + router-prefix + route.
   day (active versions), plus completions in the last 24 h, the 24 h before and 7 d
 
 ### dispatch (`/api/dispatch`) — clients only
-- `POST /batch` `/submitted` `/requeue-expired`
+- `POST /batch` `/submitted`
+
+### Retired: don't call
+`POST /api/dispatch/requeue-expired`, `/api/admin/expire-stale-runs` and
+`/api/admin/heartbeat-watchdog` do nothing. They answer 200 with zero counts and a
+`Deprecation: true` header, only so old crontabs don't fail.
 
 ### process metrics (`/api/metrics/processes`) — per-process aggregates
 The backbone of any health/failure report. All GET. Common filters:
@@ -87,11 +98,8 @@ The backbone of any health/failure report. All GET. Common filters:
 
 ## Read-only vs. mutating (important for unattended runs)
 
-Everything above is **GET / read-only** and safe to poll on a schedule. These
-**mutate dispatch state** and must never fire in an unattended report —
-gate them behind a human:
-`POST /api/admin/reconcile-jobs`, `/reset-running`, `/requeue-dead-letter`,
-`/expire-stale-runs`, `/close-run`, `/job-priority`, and all `PATCH /api/workflows/*`.
+**Only GET requests are safe in an unattended report.** Every POST, PUT, PATCH and DELETE
+changes state: gate it behind a human.
 
 ## Quick recipes
 
@@ -108,19 +116,17 @@ curl -s "$API/api/workflows/12/job-summary" | python3 -m json.tool
 curl -s "$API/api/admin/dispatchability" | python3 -m json.tool
 
 # Kick off newly-created work
-curl -s -X POST "$API/api/admin/reconcile-jobs"
+curl -s -X POST -H "Authorization: Bearer $NF_OPERATOR_TOKEN" "$API/api/admin/reconcile-jobs"
 ```
 
 ## Gotchas
 
-- **`/api/runs/` ignores `limit`, `workflow_pk`, and `revision` query params and
-  hard-caps at ~58 newest rows.** Do NOT use it to count runs for a workflow —
-  the count will silently be wrong. For counts, always use
-  `/api/workflows/{pk}/job-summary`. `/api/runs/` is only good for eyeballing the
-  most-recent runs' `classification`.
-- **Job-summary `running` ≠ number of run records returned by `/api/runs/`.**
-  These come from different tables; the runs-list cap above is why they disagree.
-  Trust job-summary for "how many are running."
+- **`/api/runs` returns the newest 50 by default.** It takes `limit` (up to 500),
+  `offset`, `status` and `workflow_id`, and silently ignores anything else
+  (`workflow_pk`, `revision`). `total` and `classification_counts` cover every match,
+  not just the page.
+- **Job-summary `running` ≠ number of `running` runs.** It counts jobs, and one run
+  holds a batch of them. Use `/api/workflows/{pk}/job-summary` for job counts.
 - **`{pk}` is the integer `id`, not the `workflow_id` string.** `cmgd_nextflow` is
   the workflow_id; its active 2.0.6 row is pk 12. Get the pk from
   `GET /api/workflows`.
@@ -133,11 +139,12 @@ curl -s -X POST "$API/api/admin/reconcile-jobs"
 - JSONB status lives at `trace->>'status'`; if writing server SQL, bind the
   `.astext` expression once and reuse it (raw GROUP BY on the JSON path errors).
 
-## Run classification (from `runs.py`)
+## Run classification (`classifyRun` in `cf/src/control-store.ts`)
 
-`/api/runs/` annotates each run with one of:
-`active` · `stalled` · `completed` · `failed` · `expired` · `wrapper-failed` · `ended-no-log`
+`/api/runs` annotates each run with one of:
+`queued` · `active` · `stalled` · `completed` · `failed` · `expired` · `wrapper-failed` · `ended-no-log`
 
-Decision order: `wrapper_exit_code` non-zero → `wrapper-failed`; else non-terminal
-+ heartbeat older than 15 min → `stalled`; else terminal but no `.nextflow.log`
+Decision order: `wrapper_exit_code` non-zero → `wrapper-failed`; else claimed or submitted
+with no heartbeat → `queued`; else non-terminal + last heartbeat (if none, `submitted_at`, else
+`claimed_at`) older than 15 min → `stalled`, otherwise `active`; else terminal but no `.nextflow.log`
 uploaded → `ended-no-log`. See `cmgd-triage` for what each means and what to do.

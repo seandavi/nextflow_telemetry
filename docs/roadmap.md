@@ -74,7 +74,8 @@ migration plan. Blocks B, D, E.
   _DONE: `POST /admin/heartbeat-watchdog?stale_after_minutes=15` fails `running` runs
   whose `last_heartbeat_at` (fallback `started_at`) is stale and sweeps their jobs
   through retry/DLQ; queued `submitted` runs (no heartbeat by design) are untouched.
-  Operator-invokable via a new Dispatch → Heartbeat Watchdog tab; cron-safe._
+  Since retired: the endpoint is a no-op and the dashboard tab is gone (#588). The Worker's
+  Cron Trigger closes runs at their stored deadline (ADR-0014)._
 
 ### Epic C — Run-lifecycle observability  (finish the #62 epic)
 Tracker: **#62**. "Know when/why a run died."
