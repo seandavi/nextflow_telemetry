@@ -19,7 +19,6 @@ data, never executed.
 """
 from __future__ import annotations
 
-import base64
 import csv
 import hashlib
 import io
@@ -36,6 +35,7 @@ import duckdb
 import httpx
 from cdsci.lake import get_settings, lake_connect, ops, upsert  # type: ignore[import-untyped]
 
+from .. import readset
 from ..etl import lake as etl_lake
 from ..etl.v2 import API_URL
 
@@ -387,21 +387,15 @@ def load_cmd(con: duckdb.DuckDBPyConnection, ref: str = "master", *, pin: bool =
 
 
 def readset_id(runs: Iterable[str]) -> str:
-    """ADR-0007 readset id over INSDC run accessions (twin of nf_client.readset)."""
-    units = sorted({"insdc.sra:" + r.strip() for r in runs})
-
-    def t24u(o) -> str:
-        data = json.dumps(o, separators=(",", ":"), sort_keys=True).encode()
-        return base64.urlsafe_b64encode(hashlib.sha512(data).digest()[:24]).decode()
-    return "RS." + t24u({"units": t24u(units)})
-
-
-_RUN = re.compile(r"^[SED]RR\d+$")
+    """ADR-0007 readset id over INSDC run accessions, which may carry outer whitespace."""
+    return readset.readset_id("insdc.sra:" + r.strip() for r in runs)
 
 
 def _runs(acc: str | None) -> list[str]:
+    """The run accessions among ``;``-separated tokens, in order. Other tokens are dropped;
+    registration (readset.normalize_runs) splits on more and gives mixed input no id."""
     runs = [a.strip() for a in (acc or "").split(";")]
-    return [a for a in runs if _RUN.match(a)]
+    return [a for a in runs if readset.RUN_ACCESSION.match(a)]
 
 
 def _v2_samples() -> list[dict]:
@@ -432,7 +426,7 @@ def load_xref(con: duckdb.DuckDBPyConnection) -> int:
     for (runs,) in con.execute(
             f"SELECT list(run_accession) FROM {S}.olm_runs WHERE sample_key IS NOT NULL "
             f"AND release IN {pinned.format(S=S, src='olm')} GROUP BY sample_key").fetchall():
-        runs = [r for r in runs if _RUN.match(r)]
+        runs = [r for r in runs if readset.RUN_ACCESSION.match(r)]
         if runs:
             groups.append(("olm", readset_id(runs), runs, None))
     for (acc,) in con.execute(
