@@ -181,6 +181,8 @@ jobs_tbl = Table(
     Column("status", String, nullable=False, server_default="pending"),
     Column("run_name", String, ForeignKey("runs.run_name"), nullable=True),
     Column("retry_count", Integer, nullable=False, server_default="0"),
+    # Failed launches that didn't use a retry (#560), written by the Worker.
+    Column("launch_failures", Integer, nullable=False, server_default="0"),
     Column("priority", Integer, nullable=False, server_default="0"),
     _created_at(),
     Column("completed_at", DateTime(timezone=True), nullable=True),
@@ -195,6 +197,7 @@ jobs_tbl = Table(
     CheckConstraint("status <> 'failed' or failed_at is not null", name="ck_jobs_failed_at"),
     CheckConstraint("(status = 'pending') = (run_name is null)", name="ck_jobs_run_name"),
     CheckConstraint("retry_count >= 0", name="ck_jobs_retry_count"),
+    CheckConstraint("launch_failures >= 0", name="ck_jobs_launch_failures"),
     Index("ix_jobs_workflow_pk_status", "workflow_pk", "status"),
     Index("ix_jobs_run_name", "run_name"),
 )
@@ -311,4 +314,24 @@ deadline_sweep_tbl = Table(
     Column("id", SmallInteger, primary_key=True),
     Column("last_swept_at", DateTime(timezone=True), nullable=True),
     CheckConstraint("id = 1", name="ck_deadline_sweep_singleton"),
+)
+
+# Circuit breaker per cluster (#560), used by the Worker only. 'open' is probed until a run
+# launches; 'held' was opened by an admin and stays until an admin closes it.
+cluster_breakers_tbl = Table(
+    "cluster_breakers", metadata,
+    Column("cluster", String, primary_key=True),
+    Column("state", String, nullable=False, server_default="closed"),
+    Column("failed_launches", Integer, nullable=False, server_default="0"),  # in a row
+    Column("wait_seconds", Integer, nullable=True),
+    Column("opened_at", DateTime(timezone=True), nullable=True),
+    Column("probe_at", DateTime(timezone=True), nullable=True),
+    Column("probe_run", String, nullable=True),
+    Column("reason", Text, nullable=True),
+    _updated_at(),
+    CheckConstraint("state in ('closed','open','held')", name="ck_cluster_breakers_state"),
+    CheckConstraint(
+        "(state = 'open') = (wait_seconds is not null and probe_at is not null)",
+        name="ck_cluster_breakers_open",
+    ),
 )

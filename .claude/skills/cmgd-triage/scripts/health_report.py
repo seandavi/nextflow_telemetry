@@ -62,11 +62,12 @@ def get(api, path, timeout=30):
 
 
 def get_or_none(api, path):
-    """GET, but return None on 501 (v2 historical-metrics routes, nextflow_telemetry #175)."""
+    """GET, but return None when this Worker doesn't serve the route: 501 (historical metrics,
+    #175) or 404 (a Worker from before the route)."""
     try:
         return get(api, path)
     except urllib.error.HTTPError as e:
-        if e.code == 501:
+        if e.code in (404, 501):
             return None
         raise
 
@@ -146,6 +147,7 @@ def run(args):
         r.say(f"## {wid}")
         workflow_section(r, args, workflows, wid)
     daemons_section(r, args)
+    breakers_section(r, args)
     runs = runs_section(r, args)
     if not args.no_ssh:
         clusters_section(r, args, runs)
@@ -316,6 +318,31 @@ def daemons_section(r, args):
         r.say(f"  {d['agent_id']:<40} status={d.get('status')} "
               f"active_runs={d.get('active_runs')} last_seen={seen}{flagstr}")
 
+
+
+def breakers_section(r, args):
+    """Circuit breakers (#560): flag every cluster that is getting no work because of one."""
+    breakers = get_or_none(args.api, "/api/admin/breakers")
+    r.say("")
+    if breakers is None:
+        r.say("circuit breakers: not served by this Worker yet (#560)")
+        return
+    r.say("circuit breakers (clusters that claimed by name):")
+    if not breakers:
+        r.say("  none")
+    for b in breakers:
+        line = f"  {b['cluster']:<9} {b['state']}, {b['failed_launches']} failed launch(es) in a row"
+        if b["state"] == "closed":
+            r.say(line + (f"; last opened {b['opened_at']} ({b['reason']})" if b["opened_at"] else ""))
+            continue
+        r.say(f"{line}, since {b['opened_at']}")
+        if b["state"] == "held":
+            todo = f"an admin must close it: POST /api/admin/breakers/{b['cluster']}/close"
+        elif b["probe_run"]:
+            todo = f"probe {b['probe_run']} is in flight"
+        else:
+            todo = f"next probe at {b['probe_at']}"
+        r.flag(f"{b['cluster']} gets no work, its circuit breaker is {b['state']} ({b['reason']}); {todo}")
 
 
 def dead_letter_by_collection(r, args, wf):
