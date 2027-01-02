@@ -134,6 +134,44 @@ journalctl --user -u nf-etl.service -n 50     # each tick's per-registration sum
 
 Lingering is already enabled for `davsean`, so user timers run without a login session.
 
+## Stall alert
+
+`nf-etl status` prints one line per registration: samples ingested, backlog, how long the
+oldest pending sample has waited since it completed, when a batch was last ingested, and
+the watermark. A registration is **stalled** when its oldest pending sample has waited
+more than `--stall-hours` (48) and nothing was ingested for it in that time. Each stalled
+registration gets an `ingest stalled` error line, and the command exits 1 after printing
+them all. The limit has to stay well above the tick's `--max-age-hours` (24), since a tick
+leaves a small backlog alone for that long.
+
+The last ingest time comes from the `ops` ledger, not from the watermark's
+`last_completed_at`, which is when a sample finished. Reruns and backfills don't count as
+ingests.
+
+[`nf-etl-status.timer`](../deploy/onclappc02/nf-etl-status.timer) runs it once a day through
+[`nf-etl-status.service`](../deploy/onclappc02/nf-etl-status.service), whose `OnFailure`
+notifies like the tick's. It also catches what the tick can't report itself: a tick timer
+that is off, or samples that never get published. Install it once:
+
+```sh
+ln -sf ~/Documents/git/nextflow_telemetry/deploy/onclappc02/nf-etl-status.{service,timer} ~/.config/systemd/user/
+systemctl --user daemon-reload
+systemctl --user enable --now nf-etl-status.timer
+systemctl --user start nf-etl-status.service      # try it now; fails if something is stalled
+journalctl --user -u nf-etl-status.service -n 50
+```
+
+The notification comes from the `ntfy-notify@` user unit, which is not in this repository;
+check it with `systemctl --user cat ntfy-notify@nf-etl-status.service`.
+
+When it fires:
+
+1. `systemctl --user list-timers nf-etl.timer`: is the tick timer enabled and firing?
+2. `journalctl --user -u nf-etl.service -n 100`: did the ticks fail (credentials, lake,
+   API), or count the samples as `failed` or `skipped_unpublished`?
+3. `skipped_unpublished` samples have no `MARK_COMPLETE` in `cmgd-raw`. If nothing else
+   completes, a single one keeps the alert on every day until it is published or rerun.
+
 ## Re-ingesting
 
 Delete a registration's rows from `lake.cmgd.qc_metrics` (the done-set) and the

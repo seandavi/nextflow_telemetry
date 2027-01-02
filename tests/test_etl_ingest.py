@@ -13,6 +13,7 @@ import json
 import os
 import shutil
 import time
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
 import httpx
@@ -79,6 +80,7 @@ def storage(tmp_path, monkeypatch):
     monkeypatch.setattr(source, "LEGACY_BASES", {("cmgd_nextflow", "2.2.1"): (str(gcs),)})
     monkeypatch.setattr(source, "_exists", os.path.exists)
     monkeypatch.setattr(source, "_cat", lambda p: Path(p).read_bytes() if Path(p).is_file() else None)
+    monkeypatch.setattr(source, "unpublish", lambda p: Path(p, "MARK_COMPLETE").unlink(missing_ok=True))
 
     publish(r2, H39, RS, manifest_230("humann3.9", "mpa4.1.1_vJun23"), H39_FILES)
     publish(r2, H4, RS, manifest_230("humann4.0.0a1", "mpa4.1.1_vOct22"),
@@ -260,6 +262,81 @@ def test_cli_exits_nonzero_after_every_registration(monkeypatch, capsys, command
     assert "cmgd_mpa4.2" in capsys.readouterr().out  # the one after the failure still ran
     failed["cmgd_humann3.9"] = 0
     cli.main([command])
+
+
+def _waiting(key: str, hours: float) -> v2.CompletedJob:
+    at = (datetime.now(UTC) - timedelta(hours=hours)).strftime("%Y-%m-%dT%H:%M:%SZ")
+    return dataclasses.replace(job(key, None), completed_at=at)
+
+
+@pytest.fixture()
+def status(con, monkeypatch):
+    """Run ``nf-etl status`` on the fixture lake with these completed jobs per registration."""
+    class Con:  # the command closes its connection; keep the fixture's open
+        execute = con.execute
+
+        def close(self):
+            pass
+
+    def run(jobs: dict, *args):
+        monkeypatch.setattr(lake, "connect", Con)
+        monkeypatch.setattr(cli, "_registrations", lambda a: [r for r in (H39, MPA) if r.workflow_id in jobs])
+        monkeypatch.setattr(cli, "_pending",
+                            lambda reg, ingested: engine.pending(jobs[reg.workflow_id], ingested))
+        cli.main(["status", *args])
+    return run
+
+
+def _age_runs(con, hours: float) -> None:
+    con.execute("UPDATE ops.lake_ops.run SET finished_at = current_timestamp - to_seconds(?)",
+                [hours * 3600])
+
+
+def test_status_fails_on_a_stalled_ingest(storage, con, status, capsys, caplog):
+    engine.process(con, H39, [job(RS, None)])
+    _age_runs(con, 50)
+    jobs = {"cmgd_humann3.9": [_waiting("RS.old", 72), _waiting("RS.new", 1)],
+            "cmgd_mpa4.2": [_waiting("RS.new", 1)]}
+    with pytest.raises(SystemExit, match="1 registration.*cmgd_humann3.9 2.3.0") as e:
+        status(jobs)
+    assert e.value.code not in (0, None)
+    h39, mpa = capsys.readouterr().out.splitlines()  # the one after the stall is still shown
+    assert "ingested 1, backlog 2, oldest wait 72.0h, last ingest 20" in h39 and "(50.0h ago)" in h39
+    assert "oldest wait 1.0h, last ingest never" in mpa
+    [alert] = [r for r in caplog.records if "ingest stalled" in r.getMessage()]
+    assert alert.levelname == "ERROR" and "cmgd_humann3.9 2.3.0" in alert.getMessage()
+
+    caplog.clear()
+    status(jobs, "--stall-hours", "60")
+    assert not caplog.records
+
+
+def test_status_passes_while_samples_are_ingested_or_recent(storage, con, status):
+    status({"cmgd_humann3.9": []})  # nothing waiting, nothing ever ingested
+    status({"cmgd_humann3.9": [_waiting("RS.a", 47)]})
+    with pytest.raises(SystemExit):  # never ingested
+        status({"cmgd_humann3.9": [_waiting("RS.a", 49)]})
+    engine.process(con, H39, [job(RS, None)])
+    status({"cmgd_humann3.9": [_waiting("RS.a", 72)]})  # a big backlog being worked through
+    _age_runs(con, 72)
+    status({"cmgd_humann3.9": []})
+
+
+def test_status_counts_only_this_registrations_ingests(storage, con, status):
+    """Neither another registration's ingest, nor a rerun's deletes, a backfill or a failed
+    run may hide a stall; nor a job without a completion time, which sorts first."""
+    engine.process(con, H39, [job(RS, None)])
+    _age_runs(con, 72)
+    engine.process(con, MPA, [job(RS, None)])
+    engine.rerun(con, H39, [RS], lambda ids: ids,
+                 [{"job_id": 1, "sample_key": RS, "status": "completed"}])
+    for target, state in (("lake.cmgd.baqlava_vgb", "success"), ("lake.cmgd", "error")):
+        con.execute("INSERT INTO ops.lake_ops.run (source, target, version, status, rows_after, finished_at) "
+                    "VALUES ('cmgd', ?, 'cmgd_humann3.9/2.3.0', ?, 5, current_timestamp)", [target, state])
+    undated = dataclasses.replace(job("RS.undated", None), completed_at=None)
+    with pytest.raises(SystemExit, match="cmgd_humann3.9"):
+        status({"cmgd_humann3.9": [undated, _waiting("RS.old", 72)]})
+    status({"cmgd_humann3.9": [undated], "cmgd_mpa4.2": [_waiting("RS.old", 72)]})
 
 
 def test_failures_filling_the_tick_limit_do_not_starve_others(storage, con, monkeypatch):

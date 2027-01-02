@@ -5,7 +5,8 @@ every registration with an OutputSpec is processed, narrowed by ``--workflow`` /
 ``--version``. Writes go to ``lake.cmgd.*`` through cdsci.lake (backend from its
 ``CU_OPENALEX_*`` settings; docs/etl-runbook.md).
 
-  nf-etl status                                     per-registration ingested + backlog
+  nf-etl status  [--stall-hours 48]                 per-registration ingested + backlog; exits 1 on a
+                                                    stalled ingest
   nf-etl --workflow W --version V parse --sample K  dry-run: per-table row counts (no lake)
   nf-etl ingest  [--limit N] [--batch-size 500]     ingest pending completed samples
   nf-etl tick    [--threshold 500]                  ingest iff backlog >= threshold or age fallback
@@ -25,6 +26,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import logging
 import os
 import subprocess
 import sys
@@ -37,6 +39,8 @@ from cdsci.lake import ops  # type: ignore[import-untyped]
 
 from . import engine, lake, publish, source, v2
 from .specs import BRANCHES, RELEASE_HOLDS, SPECS
+
+logger = logging.getLogger(__name__)
 
 
 def _registrations(a) -> list[v2.Registration]:
@@ -80,10 +84,29 @@ def _each(a, run) -> None:
 
 
 def cmd_status(a) -> None:
+    """Print each registration's state. A registration is stalled when its oldest pending
+    sample completed more than ``--stall-hours`` ago and nothing was ingested in that time:
+    each one is logged as an error, and the command exits 1 after printing them all."""
+    stalled: list[str] = []
+
     def run(con, reg, ingested, todo):
         wm = ops.get_watermark(con, lake.SOURCE.name, f"{reg.workflow_id}/{reg.version}")
-        print(f"{_label(reg)}: ingested {len(ingested)}, backlog {len(todo)}, watermark {json.dumps(wm)}")
+        # Not todo[0]: a job without completed_at sorts first and has no age.
+        wait_h = max((h for j in todo if (h := _age_hours(j)) is not None), default=None)
+        last = lake.last_ingest(con, reg.workflow_id, reg.version)
+        since_h = (datetime.now(UTC) - last).total_seconds() / 3600 if last else None
+        wait = f"{wait_h:.1f}h" if wait_h is not None else "-"
+        ago = f"{last:%Y-%m-%dT%H:%M:%SZ} ({since_h:.1f}h ago)" if last else "never"
+        print(f"{_label(reg)}: ingested {len(ingested)}, backlog {len(todo)}, oldest wait {wait}, "
+              f"last ingest {ago}, watermark {json.dumps(wm)}")
+        if (wait_h is not None and wait_h > a.stall_hours
+                and (since_h is None or since_h > a.stall_hours)):
+            logger.error("%s: ingest stalled: backlog %d, oldest wait %s, last ingest %s "
+                         "(limit %gh)", _label(reg), len(todo), wait, ago, a.stall_hours)
+            stalled.append(_label(reg))
     _each(a, run)
+    if stalled:
+        raise SystemExit(f"ingest stalled for {len(stalled)} registration(s): {', '.join(stalled)}")
 
 
 def cmd_ingest(a) -> None:
@@ -310,7 +333,9 @@ def main(argv: list[str] | None = None) -> None:
     p.add_argument("--version", default=None, help="registration version (default: all)")
     sub = p.add_subparsers(dest="cmd", required=True)
 
-    sub.add_parser("status")
+    st = sub.add_parser("status")
+    st.add_argument("--stall-hours", type=float, default=48.0,
+                    help="exit 1 if samples have waited longer than this with nothing ingested")
     ing = sub.add_parser("ingest")
     ing.add_argument("--limit", type=int, default=None, help="max samples per registration")
     tick = sub.add_parser("tick")
