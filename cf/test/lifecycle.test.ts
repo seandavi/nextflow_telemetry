@@ -339,6 +339,8 @@ describe("reset", () => {
     });
     await env.STORE.put("task-logs/reset-probe/ab/command_out", "x");
     await env.STORE.put("nextflow-logs/reset-probe/nextflow.log", "x");
+    const frozen = "telemetry/events/dt=2026-12-18/000000-reset-probe.ndjson.gz";
+    await env.STORE.put(frozen, "x");
     expect(((await (await get("/api/admin/stats")).json()) as any).samples).toBeGreaterThan(0);
     expect(((await (await get("/api/metrics/processes/running")).json()) as any).by_process.length)
       .toBeGreaterThan(0);
@@ -363,6 +365,10 @@ describe("reset", () => {
       const listed = await env.STORE.list({ prefix });
       expect(listed.objects, `R2 prefix ${prefix}`).toHaveLength(0);
     }
+
+    // The frozen event archive survives a reset (#592).
+    expect(await env.STORE.head(frozen)).not.toBeNull();
+    await env.STORE.delete(frozen);
   });
 });
 

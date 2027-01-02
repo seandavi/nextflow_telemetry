@@ -38,10 +38,12 @@ const WRAPPER_LOG_MAX = 4 * 1024 * 1024;
 const TASK_LOG_MAX = 5 * 1024 * 1024;
 const VALID_LOG_TYPES = new Set(["command_sh", "command_out", "command_err"]);
 
-/** Everything this service writes to R2. Reset clears these and nothing else. */
+/**
+ * What reset clears in R2, and nothing else. `telemetry/` is left out on purpose: `telemetry/events/`
+ * is the frozen pre-cutover event archive, kept indefinitely (#592, ADR-0014 §5). Don't add it back.
+ */
 const R2_PREFIXES = [
   "ledger/",
-  "telemetry/",
   "archive/",
   "snapshots/",
   "nextflow-logs/",
