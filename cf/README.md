@@ -126,7 +126,7 @@ Don't seed staging with `scripts/migrate_from_v1.py`: its `BASE` and token are p
 
 `POST /admin/reset` truncates the control tables (`task_events`, `dead_letter`, `jobs`,
 `runs`, the registry, `submissions`, `daemons` and `deadline_sweep`, so the next sweep
-applies no outage grace) and deletes every object under the R2 prefixes this
+applies no outage grace) and deletes every object under the R2 prefixes (except the [frozen event archive](#frozen-event-archive)) this
 service writes. It doesn't touch the Durable Objects.
 
 It is guarded by `ALLOW_RESET`, which must be exactly the string `"true"`; the
@@ -265,6 +265,32 @@ counts five event types, `telemetry_id` is a row position, ranked lists have det
 bodies are `{"detail": …}`, and history is per `(run_name, task_id, event)`, so duplicate event lines and
 task events without a `task_id` aren't counted. History from before the cutover comes from the one-time backfill of the R2
 event log (`python -m nextflow_telemetry.history_backfill`, ADR-0014 §5).
+
+### Frozen event archive
+
+`r2://nf-telemetry/telemetry/events/dt=YYYY-MM-DD/<hhmmss>-<suffix>.ndjson.gz` holds the raw events v2
+received before the cutover. It is kept indefinitely and gets no new events (#592, ADR-0014 §5). Payloads
+can contain paths, usernames and command lines, so keep it private and don't paste records into issues.
+
+| Checked 2027-01-02 | |
+|---|---|
+| Coverage | 2026-10-03 to 2026-12-18 03:25 UTC; no objects on Oct 5, 6 and 11 or Dec 13–16. Nothing after the cutover |
+| Size | 86,769 objects, 1,180,031,249 bytes |
+| Completeness | The backfill read the same 86,769 objects (#378). Since 2026-11-01 the suffix is a counter in hex: 1 to 59,508 (`e874`), no gaps, and two numbers used twice. Earlier names have no counter to check |
+| Access | No r2.dev URL, custom domain or CORS rules |
+| Lifecycle | Only the default rule that aborts incomplete multipart uploads. No bucket lock |
+
+`task_events` is not a copy of it: the backfill kept typed columns only, and left out run events,
+duplicates and task events without a `task_id`.
+
+Each line is a JSON object with `run_name`, `event`, `source` (`weblog` or `run_event`), `utc_time`,
+`received_at` and `payload`. Reading it needs only R2 credentials, nothing from this repo:
+
+```bash
+rclone cat r2:nf-telemetry/telemetry/events/dt=2026-12-18/032555-0000e874.ndjson.gz | gunzip | jq -r .event
+# Inventory. Without --use-server-modtime rclone sends one HEAD per object and takes many minutes.
+rclone lsjson -R --files-only --fast-list --no-mimetype --use-server-modtime r2:nf-telemetry/telemetry/events
+```
 
 The curated endpoints and Google OAuth exist only in v1. Nothing calls `/curated*`, and it isn't being
 ported (ADR-0014 §6). The dashboard has no sign-in until #176 decides how. `submit-study`, `submission`,

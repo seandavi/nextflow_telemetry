@@ -103,8 +103,12 @@ There is no always-on service and no R2 event log.
    - Partition the table by month if retention or vacuum need it. Measure first.
    - The historical `/metrics/processes/*` and `/cohorts/{id}/failures` routes
      become SQL in the Worker. They replace the DuckDB-over-R2 queries (#175).
-   - The existing R2 history is backfilled once into the typed table. The
-     `telemetry/events/` prefix is deleted at M10.
+   - The existing R2 history is backfilled once into the typed table.
+   - *Amended 2027-01-02 (#592):* `telemetry/events/` is kept indefinitely, in
+     place, as a private, frozen archive of raw events up to the 2026-12-18
+     cutover. This replaces the original instruction to delete it at M10. Raw
+     writes don't resume, and `/admin/reset` doesn't clear it. Contents and how
+     to read it: [`cf/README.md`](../../cf/README.md#frozen-event-archive).
    - Large log blobs (`/task-logs` bodies, Nextflow logs) stay in R2.
 6. **Port only what is called.**
    - Port to the Worker: `/submissions` (POST and GET), `/samples/bulk`, the
